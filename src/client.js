@@ -35,17 +35,25 @@ window.__ModuleLoader__.load({
         toolArguments: 'arguments',
         toolExitCode: 'exit {code}',
         quotaTitle: 'Agy account quota',
-        quotaNextReset: 'Next reset {time}',
+        quotaLocale: 'en',
+        quotaNextReset: 'Earliest reset: {window} · {absolute} ({relative})',
         quotaRemaining: '{window} {percent}% left',
         quotaShort: '{window} {percent}%',
         quotaMobile: 'Agy·{percent}%',
-        quotaReset: 'resets {time}',
-        quotaLastUpdated: 'Updated {time}',
+        quotaReset: 'Next reset {relative} ({absolute})',
+        quotaResetExpired: 'Resetting soon (expired)',
+        quotaToday: 'Today',
+        quotaTomorrow: 'Tomorrow',
+        quotaLastUpdated: 'Updated {time} ({relative})',
         quotaStale: 'stale',
         quotaWindowFiveHours: '5h',
         quotaWindowWeek: 'week',
         quotaWindowMonth: 'month',
         quotaWindowOther: 'limit',
+        quotaWindowChipFiveHours: '5h window',
+        quotaWindowChipWeek: 'Weekly window',
+        quotaWindowChipMonth: 'Monthly window',
+        quotaWindowChipOther: '{window} window',
         permissionMode: 'Antigravity permission mode',
         permissionModeHelp: 'Headless runs cannot answer approval prompts. Auto mode may be unavailable for some accounts; in that case the CLI falls back to Default.',
         permissionDefault: 'Default — sandboxed; approval prompts can block commands',
@@ -106,17 +114,25 @@ window.__ModuleLoader__.load({
         toolArguments: '参数',
         toolExitCode: '退出码 {code}',
         quotaTitle: 'Agy 账号额度',
-        quotaNextReset: '下次重置 {time}',
+        quotaLocale: 'zh-CN',
+        quotaNextReset: '最早重置：{window} · {absolute}（{relative}）',
         quotaRemaining: '{window} 剩余 {percent}%',
         quotaShort: '{window} {percent}%',
         quotaMobile: 'Agy·{percent}%',
-        quotaReset: '重置于 {time}',
-        quotaLastUpdated: '更新于 {time}',
+        quotaReset: '下次重置 {relative}（{absolute}）',
+        quotaResetExpired: '即将重置（已过期）',
+        quotaToday: '今天',
+        quotaTomorrow: '明天',
+        quotaLastUpdated: '更新于 {time}（{relative}）',
         quotaStale: '缓存数据',
         quotaWindowFiveHours: '5 小时',
         quotaWindowWeek: '周',
         quotaWindowMonth: '月',
         quotaWindowOther: '限额',
+        quotaWindowChipFiveHours: '5 小时窗口',
+        quotaWindowChipWeek: '周窗口',
+        quotaWindowChipMonth: '月窗口',
+        quotaWindowChipOther: '{window}窗口',
         permissionMode: 'Antigravity 权限模式',
         permissionModeHelp: '无头运行无法回应审批提示。部分账号不支持 Auto；遇到这种情况时，CLI 会回退到 Default。',
         permissionDefault: 'Default：使用沙箱；需要审批的命令可能无法执行',
@@ -528,20 +544,190 @@ window.__ModuleLoader__.load({
     const AGY_QUOTA_REFRESH_MS = 5 * 60_000
     /** One follow-up read after a restored (stale) snapshot so the background probe lands. */
     const AGY_QUOTA_REVALIDATE_MS = 15_000
+    /** Keep relative reset/update times fresh while the quota popover stays open. */
+    const AGY_QUOTA_CLOCK_TICK_MS = 30_000
+    const ONE_DAY_MS = 24 * 60 * 60_000
+
+    const QUOTA_WINDOW_ORDER = {
+      five_hours: 0,
+      week: 1,
+      month: 2,
+      other: 3,
+    }
+
+    function toEpochMs(value, fallback = Date.now()) {
+      if (typeof value === 'number' && Number.isFinite(value)) return value
+      if (value instanceof Date && Number.isFinite(value.getTime())) return value.getTime()
+      if (typeof value === 'string') {
+        const parsed = Date.parse(value)
+        if (Number.isFinite(parsed)) return parsed
+      }
+      return fallback
+    }
+
+    function resolveQuotaLocale(t, explicitLocale) {
+      if (typeof explicitLocale === 'string' && explicitLocale !== '') return explicitLocale
+      if (typeof t === 'function') {
+        const fromDict = t('quotaLocale')
+        if (typeof fromDict === 'string' && fromDict !== '' && fromDict !== 'quotaLocale') return fromDict
+      }
+      return undefined
+    }
+
+    function quotaWindowKey(bucket) {
+      if (typeof bucket === 'string' && Object.hasOwn(QUOTA_WINDOW_ORDER, bucket)) return bucket
+      const raw = typeof bucket === 'string'
+        ? bucket
+        : `${bucket?.window ?? ''} ${bucket?.name ?? ''}`
+      const key = raw.toLowerCase()
+      if (/five.?hour|5.?hours?|5h/u.test(key)) return 'five_hours'
+      if (/weekly|week|7.?days?/u.test(key)) return 'week'
+      if (/monthly|month|30.?days?/u.test(key)) return 'month'
+      return 'other'
+    }
+
+    function quotaWindowSortKey(bucket) {
+      return QUOTA_WINDOW_ORDER[quotaWindowKey(bucket)] ?? QUOTA_WINDOW_ORDER.other
+    }
 
     function quotaWindowLabel(bucket, t) {
-      const key = `${bucket.window ?? ''} ${bucket.name ?? ''}`.toLowerCase()
-      if (/five.?hour|5.?hours?|5h/u.test(key)) return t('quotaWindowFiveHours')
-      if (/weekly|week|7.?days?/u.test(key)) return t('quotaWindowWeek')
-      if (/monthly|month/u.test(key)) return t('quotaWindowMonth')
+      const key = quotaWindowKey(bucket)
+      if (key === 'five_hours') return t('quotaWindowFiveHours')
+      if (key === 'week') return t('quotaWindowWeek')
+      if (key === 'month') return t('quotaWindowMonth')
       return bucket.window || bucket.name || t('quotaWindowOther')
     }
 
-    function quotaDate(value) {
-      const date = new Date(value)
-      return Number.isFinite(date.getTime())
-        ? date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-        : null
+    function quotaWindowChipLabel(bucket, t) {
+      const key = quotaWindowKey(bucket)
+      if (key === 'five_hours') return t('quotaWindowChipFiveHours')
+      if (key === 'week') return t('quotaWindowChipWeek')
+      if (key === 'month') return t('quotaWindowChipMonth')
+      const fallback = bucket?.window || bucket?.name || t('quotaWindowOther')
+      return t('quotaWindowChipOther', { window: fallback })
+    }
+
+    function isSameLocalDay(a, b) {
+      return a.getFullYear() === b.getFullYear()
+        && a.getMonth() === b.getMonth()
+        && a.getDate() === b.getDate()
+    }
+
+    function isTomorrowLocalDay(target, nowDate) {
+      const tomorrow = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() + 1)
+      return isSameLocalDay(target, tomorrow)
+    }
+
+    function formatClockTime(date, locale) {
+      return date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    }
+
+    function formatMonthDay(date, locale) {
+      return date.toLocaleDateString(locale, { month: 'short', day: 'numeric' })
+    }
+
+    function relativeDayWord(offsetDays, t, locale) {
+      const key = offsetDays === 0 ? 'quotaToday' : 'quotaTomorrow'
+      if (typeof t === 'function') {
+        const translated = t(key)
+        if (typeof translated === 'string' && translated !== '' && translated !== key) return translated
+      }
+      const rtfAuto = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' })
+      const word = rtfAuto.format(offsetDays, 'day')
+      const resolved = rtfAuto.resolvedOptions().locale ?? ''
+      return /^zh/iu.test(resolved) || word.length === 0
+        ? word
+        : `${word[0].toUpperCase()}${word.slice(1)}`
+    }
+
+    function quotaRelative(iso, now = Date.now(), locale) {
+      const targetMs = toEpochMs(iso, Number.NaN)
+      if (!Number.isFinite(targetMs)) return null
+      const nowMs = toEpochMs(now)
+      const diffMs = targetMs - nowMs
+      const sign = diffMs < 0 ? -1 : 1
+      const absMs = Math.abs(diffMs)
+      const rtfAlways = new Intl.RelativeTimeFormat(locale, { numeric: 'always' })
+      const rtfAuto = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' })
+      const resolved = rtfAlways.resolvedOptions().locale ?? ''
+      const isZh = /^zh/iu.test(resolved)
+
+      if (absMs < 1000) {
+        return diffMs > 0 ? rtfAlways.format(1, 'second') : rtfAuto.format(0, 'second')
+      }
+      const absSec = Math.round(absMs / 1000)
+      if (absSec < 60) {
+        return rtfAlways.format(sign * absSec, 'second')
+      }
+      const absMin = Math.round(absSec / 60)
+      if (absMin < 60) {
+        return rtfAlways.format(sign * absMin, 'minute')
+      }
+      if (absMin < 120) {
+        const remMin = absMin - 60
+        if (remMin === 0) return rtfAlways.format(sign * 1, 'hour')
+        if (isZh) return sign > 0 ? `1小时${remMin}分钟后` : `1小时${remMin}分钟前`
+        return sign > 0 ? `in 1h ${remMin}m` : `1h ${remMin}m ago`
+      }
+      if (absMin < 1440) {
+        const absHours = Math.round(absMin / 60)
+        if (absHours < 24) return rtfAlways.format(sign * absHours, 'hour')
+        return rtfAlways.format(sign * 1, 'day')
+      }
+      const absDays = Math.max(1, Math.floor(absMin / 1440))
+      return rtfAlways.format(sign * absDays, 'day')
+    }
+
+    function quotaResetAt(iso, windowKey, now = Date.now(), locale, t) {
+      const targetMs = toEpochMs(iso, Number.NaN)
+      if (!Number.isFinite(targetMs)) return null
+      const target = new Date(targetMs)
+      const nowMs = toEpochMs(now)
+      const nowDate = new Date(nowMs)
+      const key = quotaWindowKey(windowKey)
+      const time = formatClockTime(target, locale)
+      const isShort = key === 'five_hours' || (key === 'other' && (targetMs - nowMs) <= ONE_DAY_MS)
+
+      if (isShort) {
+        if (isSameLocalDay(target, nowDate)) return `${relativeDayWord(0, t, locale)} ${time}`
+        if (isTomorrowLocalDay(target, nowDate)) return `${relativeDayWord(1, t, locale)} ${time}`
+        return `${formatMonthDay(target, locale)} ${time}`
+      }
+      const weekday = target.toLocaleDateString(locale, { weekday: 'short' })
+      return `${formatMonthDay(target, locale)} ${weekday} ${time}`
+    }
+
+    function quotaResetLine(iso, windowKey, now, t, locale) {
+      const targetMs = toEpochMs(iso, Number.NaN)
+      if (!Number.isFinite(targetMs)) return null
+      const nowMs = toEpochMs(now)
+      if (targetMs <= nowMs) {
+        return { text: t('quotaResetExpired'), expired: true, relative: null, absolute: null }
+      }
+      const resolvedLocale = resolveQuotaLocale(t, locale)
+      const relative = quotaRelative(targetMs, nowMs, resolvedLocale)
+      const absolute = quotaResetAt(targetMs, windowKey, nowMs, resolvedLocale, t)
+      return {
+        text: t('quotaReset', { relative, absolute }),
+        expired: false,
+        relative,
+        absolute,
+      }
+    }
+
+    function quotaUpdatedLine(iso, now, t, locale) {
+      const targetMs = toEpochMs(iso, Number.NaN)
+      if (!Number.isFinite(targetMs)) return null
+      const nowMs = toEpochMs(now)
+      const target = new Date(targetMs)
+      const nowDate = new Date(nowMs)
+      const resolvedLocale = resolveQuotaLocale(t, locale)
+      const clock = formatClockTime(target, resolvedLocale)
+      const time = isSameLocalDay(target, nowDate)
+        ? clock
+        : `${formatMonthDay(target, resolvedLocale)} ${clock}`
+      const relative = quotaRelative(Math.min(targetMs, nowMs), nowMs, resolvedLocale)
+      return t('quotaLastUpdated', { time, relative })
     }
 
     function quotaTone(fraction) {
@@ -550,26 +736,66 @@ window.__ModuleLoader__.load({
       return 'var(--dsw-alias-state-success-primary)'
     }
 
-    function quotaPresentation(snapshot, t) {
+    function collectQuotaBuckets(snapshot) {
+      if (snapshot === undefined || snapshot.status === 'unavailable' || !Array.isArray(snapshot.groups)) {
+        return []
+      }
+      return snapshot.groups.flatMap(group => (Array.isArray(group?.buckets) ? group.buckets : [])
+        .filter(bucket => typeof bucket?.remainingFraction === 'number'
+          && Number.isFinite(bucket.remainingFraction)
+          && bucket.remainingFraction >= 0
+          && bucket.remainingFraction <= 1)
+        .map(bucket => ({ group: group.name ?? 'Agy', bucket })))
+    }
+
+    function quotaRowsView(snapshot, t, now = Date.now(), locale) {
+      const buckets = collectQuotaBuckets(snapshot)
+      const nowMs = toEpochMs(now)
+      const resolvedLocale = resolveQuotaLocale(t, locale)
+      return buckets
+        .map(({ group, bucket }, index) => {
+          const windowKey = quotaWindowKey(bucket)
+          const windowChip = quotaWindowChipLabel(bucket, t)
+          const resetInfo = typeof bucket.resetTime === 'string'
+            ? quotaResetLine(bucket.resetTime, windowKey, nowMs, t, resolvedLocale)
+            : null
+          return {
+            index,
+            sortKey: quotaWindowSortKey(bucket),
+            key: `${group}-${bucket.name ?? bucket.window ?? index}`,
+            group,
+            windowKey,
+            windowChip,
+            label: `${group} · ${windowChip}`,
+            percent: Math.round(bucket.remainingFraction * 100),
+            fraction: bucket.remainingFraction,
+            full: bucket.remainingFraction === 1,
+            resetTime: typeof bucket.resetTime === 'string' ? bucket.resetTime : null,
+            reset: resetInfo?.text ?? null,
+            resetExpired: resetInfo?.expired ?? false,
+          }
+        })
+        .sort((a, b) => a.sortKey - b.sortKey || a.index - b.index)
+        .map(({ index: _index, sortKey: _sortKey, ...row }) => row)
+    }
+
+    function quotaPresentation(snapshot, t, now = Date.now(), locale) {
       const empty = (status, reason) => {
         const text = status === 'loading'
           ? t('quotaLoading')
           : reason === 'auth' ? t('quotaSignIn') : t('quotaUnavailable')
-        return { text, mobileText: text, status, low: false, rows: [], nextReset: null }
+        return { text, mobileText: text, status, low: false, rows: [], nextReset: null, updatedText: null }
       }
       if (snapshot === undefined) return empty('loading')
       if (snapshot.status === 'unavailable' || !Array.isArray(snapshot.groups)) {
         return empty('unavailable', snapshot.reason)
       }
 
-      const buckets = snapshot.groups.flatMap(group => (Array.isArray(group?.buckets) ? group.buckets : [])
-        .filter(bucket => typeof bucket?.remainingFraction === 'number'
-          && Number.isFinite(bucket.remainingFraction)
-          && bucket.remainingFraction >= 0
-          && bucket.remainingFraction <= 1)
-        .map(bucket => ({ group: group.name ?? 'Agy', bucket })))
+      const buckets = collectQuotaBuckets(snapshot)
       if (buckets.length === 0) return empty('unavailable')
 
+      const nowMs = toEpochMs(now)
+      const resolvedLocale = resolveQuotaLocale(t, locale)
       const windows = new Map()
       for (const item of buckets) {
         const key = `${item.bucket.window ?? ''} ${item.bucket.name ?? ''}`.trim().toLowerCase()
@@ -582,20 +808,30 @@ window.__ModuleLoader__.load({
         percent: Math.round(bucket.remainingFraction * 100),
       }))
       const stale = snapshot.status === 'stale' ? ` · ${t('quotaStale')}` : ''
-      const rows = buckets.map(({ group, bucket }, index) => ({
-        key: `${group}-${bucket.name ?? bucket.window ?? index}`,
-        // Localize known rolling windows; keep the CLI's own label as the fallback.
-        label: `${group} · ${quotaWindowLabel(bucket, t)}`,
-        percent: Math.round(bucket.remainingFraction * 100),
-        fraction: bucket.remainingFraction,
-        reset: typeof bucket.resetTime === 'string' ? quotaDate(bucket.resetTime) : null,
-      }))
-      const nextReset = buckets
-        .map(({ bucket }) => bucket.resetTime)
-        .filter(value => typeof value === 'string'
-          && Number.isFinite(Date.parse(value))
-          && Date.parse(value) > Date.now())
-        .sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null
+      const rows = quotaRowsView(snapshot, t, nowMs, resolvedLocale)
+
+      const earliest = buckets
+        .map(({ bucket }) => ({
+          bucket,
+          resetMs: typeof bucket.resetTime === 'string' ? Date.parse(bucket.resetTime) : Number.NaN,
+          windowKey: quotaWindowKey(bucket),
+          sortKey: quotaWindowSortKey(bucket),
+        }))
+        .filter(item => Number.isFinite(item.resetMs) && item.resetMs > nowMs)
+        .sort((a, b) => a.resetMs - b.resetMs || a.sortKey - b.sortKey)[0]
+      const nextReset = earliest === undefined
+        ? null
+        : {
+          at: earliest.bucket.resetTime,
+          windowKey: earliest.windowKey,
+          windowLabel: quotaWindowChipLabel(earliest.bucket, t),
+          absolute: quotaResetAt(earliest.resetMs, earliest.windowKey, nowMs, resolvedLocale, t),
+          relative: quotaRelative(earliest.resetMs, nowMs, resolvedLocale),
+        }
+      const updatedText = typeof snapshot.fetchedAt === 'string'
+        ? quotaUpdatedLine(snapshot.fetchedAt, nowMs, t, resolvedLocale)
+        : null
+
       // Narrow viewports have no room for per-window labels; show the tightest
       // remaining percentage only, with the full reading kept for the panel.
       const worstPercent = Math.round(unique[0].bucket.remainingFraction * 100)
@@ -606,21 +842,38 @@ window.__ModuleLoader__.load({
         low: unique[0].bucket.remainingFraction <= 0.1,
         rows,
         nextReset,
+        updatedText,
       }
     }
 
-    function QuotaBarRow({ row, t }) {
+    function QuotaBarRow({ row }) {
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
         h('div', {
           style: {
-            display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '12px',
+            display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px',
             fontSize: '12px', color: 'var(--dsw-alias-label-primary)',
           },
         },
+        h('div', {
+          style: { display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: '1 1 auto' },
+        },
         h('span', {
-          style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-        }, row.label),
-        h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, `${row.percent}%`)),
+          style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
+        }, row.group),
+        h('span', {
+          'data-window': row.windowKey,
+          style: {
+            flex: 'none',
+            padding: '0 5px',
+            borderRadius: '4px',
+            background: 'var(--dsw-alias-bg-layer-2)',
+            color: 'var(--dsw-alias-label-secondary)',
+            fontSize: '10px',
+            lineHeight: '16px',
+            whiteSpace: 'nowrap',
+          },
+        }, row.windowChip)),
+        h('span', { style: { flex: 'none', fontVariantNumeric: 'tabular-nums' } }, `${row.percent}%`)),
         h('div', {
           role: 'progressbar',
           'aria-valuemin': 0,
@@ -638,8 +891,15 @@ window.__ModuleLoader__.load({
           },
         })),
         row.reset === null ? null : h('span', {
-          style: { fontSize: '11px', color: 'var(--dsw-alias-label-secondary)' },
-        }, t('quotaReset', { time: row.reset })))
+          'data-reset-muted': row.full ? 'true' : undefined,
+          'data-reset-expired': row.resetExpired ? 'true' : undefined,
+          style: {
+            fontSize: '11px',
+            color: row.full
+              ? 'var(--dsw-alias-label-tertiary)'
+              : 'var(--dsw-alias-label-secondary)',
+          },
+        }, row.reset))
     }
 
     /** Phones and other narrow surfaces get a one-number quota reading. */
@@ -669,6 +929,7 @@ window.__ModuleLoader__.load({
     function AgyQuotaDock({ t }) {
       const [snapshot, setSnapshot] = React.useState(undefined)
       const [open, setOpen] = React.useState(false)
+      const [clockTick, setClockTick] = React.useState(0)
       const narrow = useNarrowViewport()
       const [pos, setPos] = React.useState(null)
       const anchorRef = React.useRef(null)
@@ -727,7 +988,14 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
-      const view = quotaPresentation(snapshot, t)
+      React.useEffect(() => {
+        if (!open) return undefined
+        const timer = setInterval(() => { setClockTick(value => value + 1) }, AGY_QUOTA_CLOCK_TICK_MS)
+        return () => { clearInterval(timer) }
+      }, [open])
+
+      void clockTick
+      const view = quotaPresentation(snapshot, t, Date.now())
       const rowsLength = view.rows.length
 
       const place = () => {
@@ -841,15 +1109,18 @@ window.__ModuleLoader__.load({
         }, t('quotaTitle')),
         view.nextReset === null ? null : h('div', {
           style: { fontSize: '11px', color: 'var(--dsw-alias-label-secondary)' },
-        }, t('quotaNextReset', { time: quotaDate(view.nextReset) ?? String(view.nextReset) })),
-        ...view.rows.map(row => h(QuotaBarRow, { key: row.key, row, t })),
+        }, t('quotaNextReset', {
+          window: view.nextReset.windowLabel,
+          absolute: view.nextReset.absolute ?? String(view.nextReset.at),
+          relative: view.nextReset.relative ?? '',
+        })),
+        ...view.rows.map(row => h(QuotaBarRow, { key: row.key, row })),
         view.status === 'stale'
           ? h('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-state-warn-primary)' } }, t('quotaStale'))
           : null,
-        snapshot?.fetchedAt
-          ? h('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } },
-            t('quotaLastUpdated', { time: quotaDate(snapshot.fetchedAt) ?? String(snapshot.fetchedAt) }))
-          : null), document.body)
+        view.updatedText === null
+          ? null
+          : h('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } }, view.updatedText)), document.body)
         : null
 
       return h(React.Fragment, null, pill, panel)
@@ -1081,6 +1352,21 @@ window.__ModuleLoader__.load({
           key: 'agy_progress',
           locale: NAMESPACE,
         }, AgyProgressRow)), '@xgone/dsh-subagent-antigravity.toolview')
+      },
+      // Test-only export for unit-testing pure quota formatting and sorting helpers.
+      __test: {
+        dictionaries,
+        quotaWindowKey,
+        quotaWindowSortKey,
+        quotaWindowLabel,
+        quotaWindowChipLabel,
+        quotaRelative,
+        quotaResetAt,
+        quotaResetLine,
+        quotaUpdatedLine,
+        quotaRowsView,
+        quotaPresentation,
+        QuotaBarRow,
       },
     }
   },

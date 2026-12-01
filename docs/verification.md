@@ -210,6 +210,20 @@ dangerously-skip-permissions`), served on its own port, driven through the Web U
   `agy-quota` requests; dispatching `visibilitychange` back to `visible` issued
   two (one per live dock mount) that the Host coalesced into a single probe.
 
+## Quota panel reset-time redesign
+
+- The panel used one absolute format and the label "重置于" for every row, so a
+  weekly reset, a 5-hour reset and the header's earliest reset all looked alike.
+- Now each row reads `下次重置 <relative>（<absolute>）`: a 5-hour window shows
+  `今天/明天 HH:mm`, weekly/monthly rows add the weekday, every row carries an
+  explicit window chip, and rows sort 5-hour → week → month → other. The header
+  names the earliest window, and the footer adds a relative "updated" time.
+- Verified by rendering the reported snapshot (Gemini week 42% / 5h 100%, Claude
+  week 66% / 5h 33%, now 2026-12-01 11:31) through the client formatters:
+  header `最早重置：5 小时窗口 · 今天 13:36（2小时后）`; rows
+  `下次重置 2小时后（今天 13:36）` and `下次重置 2天后（12月3日 周四 23:52）`;
+  footer `更新于 11:29（2分钟前）`. `npm test` 90 passed.
+
 ## What this record does not claim
 
 - It does not benchmark Antigravity model quality or compare models.

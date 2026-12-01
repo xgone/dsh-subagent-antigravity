@@ -60,6 +60,10 @@ window.__ModuleLoader__.load({
         quotaWindowChipWeek: 'Weekly window',
         quotaWindowChipMonth: 'Monthly window',
         quotaWindowChipOther: '{window} window',
+        quotaProviderSwitch: 'Quota source',
+        quotaProviderGemini: 'Gemini',
+        quotaProviderClaude: 'Claude',
+        quotaProviderOther: 'Other',
         permissionMode: 'Antigravity permission mode',
         permissionModeHelp: 'Headless runs cannot answer approval prompts. Auto mode may be unavailable for some accounts; in that case the CLI falls back to Default.',
         permissionDefault: 'Default — sandboxed; approval prompts can block commands',
@@ -145,6 +149,10 @@ window.__ModuleLoader__.load({
         quotaWindowChipWeek: '周窗口',
         quotaWindowChipMonth: '月窗口',
         quotaWindowChipOther: '{window}窗口',
+        quotaProviderSwitch: '额度来源',
+        quotaProviderGemini: 'Gemini',
+        quotaProviderClaude: 'Claude',
+        quotaProviderOther: '其它',
         permissionMode: 'Antigravity 权限模式',
         permissionModeHelp: '无头运行无法回应审批提示。部分账号不支持 Auto；遇到这种情况时，CLI 会回退到 Default。',
         permissionDefault: 'Default：使用沙箱；需要审批的命令可能无法执行',
@@ -567,6 +575,93 @@ window.__ModuleLoader__.load({
       other: 3,
     }
 
+    const QUOTA_PROVIDER_STORAGE_KEY = 'xgone.dsh-subagent-antigravity.quota-provider'
+    const DEFAULT_QUOTA_PROVIDER = 'gemini'
+    const QUOTA_PROVIDER_ORDER = {
+      gemini: 0,
+      claude: 1,
+      other: 2,
+    }
+    const quotaProviderListeners = new Set()
+
+    function normalizeQuotaProvider(value) {
+      return typeof value === 'string' && Object.hasOwn(QUOTA_PROVIDER_ORDER, value)
+        ? value
+        : DEFAULT_QUOTA_PROVIDER
+    }
+
+    function quotaGroupProvider(group) {
+      const name = typeof group === 'string'
+        ? group
+        : (typeof group?.name === 'string' ? group.name : '')
+      if (/gemini/iu.test(name)) return 'gemini'
+      if (/claude|gpt/iu.test(name)) return 'claude'
+      return 'other'
+    }
+
+    function quotaProviderLabel(provider, t) {
+      if (provider === 'gemini') return t('quotaProviderGemini')
+      if (provider === 'claude') return t('quotaProviderClaude')
+      return t('quotaProviderOther')
+    }
+
+    function defaultQuotaStorage() {
+      try {
+        return typeof window !== 'undefined' ? window.localStorage : undefined
+      } catch {
+        return undefined
+      }
+    }
+
+    function readQuotaProvider(storage) {
+      try {
+        const store = arguments.length > 0 ? storage : defaultQuotaStorage()
+        if (store === null || store === undefined || typeof store.getItem !== 'function') {
+          return DEFAULT_QUOTA_PROVIDER
+        }
+        return normalizeQuotaProvider(store.getItem(QUOTA_PROVIDER_STORAGE_KEY))
+      } catch {
+        return DEFAULT_QUOTA_PROVIDER
+      }
+    }
+
+    function writeQuotaProvider(provider, storage) {
+      const normalized = normalizeQuotaProvider(provider)
+      try {
+        const store = arguments.length > 1 ? storage : defaultQuotaStorage()
+        if (store !== null && store !== undefined && typeof store.setItem === 'function') {
+          store.setItem(QUOTA_PROVIDER_STORAGE_KEY, normalized)
+        }
+      } catch {
+        // Ignore storage errors (private mode / disabled storage / quota exceeded).
+      }
+      return normalized
+    }
+
+    function subscribeQuotaProvider(listener) {
+      quotaProviderListeners.add(listener)
+      const onStorage = (event) => {
+        if (event === undefined || event === null || event.key === null || event.key === QUOTA_PROVIDER_STORAGE_KEY) {
+          listener(readQuotaProvider())
+        }
+      }
+      if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('storage', onStorage)
+      }
+      return () => {
+        quotaProviderListeners.delete(listener)
+        if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+          window.removeEventListener('storage', onStorage)
+        }
+      }
+    }
+
+    function notifyQuotaProvider(provider) {
+      for (const listener of quotaProviderListeners) {
+        try { listener(provider) } catch { /* ignore listener errors */ }
+      }
+    }
+
     function toEpochMs(value, fallback = Date.now()) {
       if (typeof value === 'number' && Number.isFinite(value)) return value
       if (value instanceof Date && Number.isFinite(value.getTime())) return value.getTime()
@@ -770,16 +865,60 @@ window.__ModuleLoader__.load({
       return `other:${raw}`
     }
 
+    function isValidQuotaBucket(bucket) {
+      return typeof bucket?.remainingFraction === 'number'
+        && Number.isFinite(bucket.remainingFraction)
+        && bucket.remainingFraction >= 0
+        && bucket.remainingFraction <= 1
+    }
+
     function collectQuotaBuckets(snapshot) {
-      if (snapshot === undefined || snapshot.status === 'unavailable' || !Array.isArray(snapshot.groups)) {
+      if (snapshot === undefined || snapshot === null || snapshot.status === 'unavailable' || !Array.isArray(snapshot.groups)) {
         return []
       }
       return snapshot.groups.flatMap(group => (Array.isArray(group?.buckets) ? group.buckets : [])
-        .filter(bucket => typeof bucket?.remainingFraction === 'number'
-          && Number.isFinite(bucket.remainingFraction)
-          && bucket.remainingFraction >= 0
-          && bucket.remainingFraction <= 1)
+        .filter(isValidQuotaBucket)
         .map(bucket => ({ group: group.name ?? 'Agy', bucket })))
+    }
+
+    function filterQuotaSnapshot(snapshot, preferredProvider = DEFAULT_QUOTA_PROVIDER) {
+      const preferred = normalizeQuotaProvider(preferredProvider)
+      if (snapshot === undefined || snapshot === null || snapshot.status === 'unavailable' || !Array.isArray(snapshot.groups)) {
+        return {
+          snapshot,
+          preferredProvider: preferred,
+          activeProvider: preferred,
+          availableProviders: [],
+          fallback: false,
+        }
+      }
+      const present = new Set()
+      for (const group of snapshot.groups) {
+        if (Array.isArray(group?.buckets) && group.buckets.some(isValidQuotaBucket)) {
+          present.add(quotaGroupProvider(group))
+        }
+      }
+      const availableProviders = [...present]
+        .sort((a, b) => QUOTA_PROVIDER_ORDER[a] - QUOTA_PROVIDER_ORDER[b])
+      if (availableProviders.length === 0) {
+        return {
+          snapshot,
+          preferredProvider: preferred,
+          activeProvider: preferred,
+          availableProviders: [],
+          fallback: false,
+        }
+      }
+      const fallback = !present.has(preferred)
+      const activeProvider = fallback ? availableProviders[0] : preferred
+      const groups = snapshot.groups.filter(group => quotaGroupProvider(group) === activeProvider)
+      return {
+        snapshot: { ...snapshot, groups },
+        preferredProvider: preferred,
+        activeProvider,
+        availableProviders,
+        fallback,
+      }
     }
 
     function quotaRowsView(snapshot, t, now = Date.now(), locale) {
@@ -871,7 +1010,8 @@ window.__ModuleLoader__.load({
       return sections
     }
 
-    function quotaPresentation(snapshot, t, now = Date.now(), locale) {
+    function quotaPresentation(snapshot, t, now = Date.now(), locale, preferredProvider = DEFAULT_QUOTA_PROVIDER) {
+      const preferred = normalizeQuotaProvider(preferredProvider)
       const empty = (status, reason) => {
         const text = status === 'loading'
           ? t('quotaLoading')
@@ -886,6 +1026,10 @@ window.__ModuleLoader__.load({
           reason: reason ?? null,
           emptyState,
           low: false,
+          provider: preferred,
+          preferredProvider: preferred,
+          availableProviders: [],
+          providerFallback: false,
           rows: [],
           sections: [],
           nextReset: null,
@@ -894,11 +1038,12 @@ window.__ModuleLoader__.load({
         }
       }
       if (snapshot === undefined) return empty('loading')
-      if (snapshot.status === 'unavailable' || !Array.isArray(snapshot.groups)) {
-        return empty('unavailable', snapshot.reason)
+      if (snapshot === null || snapshot.status === 'unavailable' || !Array.isArray(snapshot.groups)) {
+        return empty('unavailable', snapshot?.reason)
       }
 
-      const buckets = collectQuotaBuckets(snapshot)
+      const filtered = filterQuotaSnapshot(snapshot, preferred)
+      const buckets = collectQuotaBuckets(filtered.snapshot)
       if (buckets.length === 0) return empty('unavailable')
 
       const nowMs = toEpochMs(now)
@@ -915,7 +1060,7 @@ window.__ModuleLoader__.load({
         percent: Math.round(bucket.remainingFraction * 100),
       }))
       const stale = snapshot.status === 'stale' ? ` · ${t('quotaStale')}` : ''
-      const rows = quotaRowsView(snapshot, t, nowMs, resolvedLocale)
+      const rows = quotaRowsView(filtered.snapshot, t, nowMs, resolvedLocale)
       const sections = quotaSectionsView(rows, t)
 
       const earliest = buckets
@@ -951,6 +1096,10 @@ window.__ModuleLoader__.load({
         reason: null,
         emptyState: null,
         low: unique[0].bucket.remainingFraction <= 0.1,
+        provider: filtered.activeProvider,
+        preferredProvider: filtered.preferredProvider,
+        availableProviders: filtered.availableProviders,
+        providerFallback: filtered.fallback,
         rows,
         sections,
         nextReset,
@@ -1192,13 +1341,77 @@ window.__ModuleLoader__.load({
       }, t(helpKey)))
     }
 
-    function QuotaPanel({ view, t, panelRef, pos }) {
+    function QuotaProviderSwitch({ providers, activeProvider, onSelect, t }) {
+      if (!Array.isArray(providers) || providers.length <= 1) return null
+      return h('div', {
+        style: {
+          flex: 'none',
+          padding: '0 14px 8px',
+        },
+      },
+      h('div', {
+        role: 'group',
+        'aria-label': t('quotaProviderSwitch'),
+        'data-quota-provider-switch': 'true',
+        style: {
+          display: 'flex',
+          alignItems: 'center',
+          gap: '2px',
+          padding: '2px',
+          borderRadius: '8px',
+          background: 'var(--dsw-alias-bg-layer-1, rgba(127, 127, 127, 0.06))',
+          border: '1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.14))',
+        },
+      },
+      ...providers.map((provider) => {
+        const active = provider === activeProvider
+        const label = quotaProviderLabel(provider, t)
+        return h('button', {
+          key: provider,
+          type: 'button',
+          'data-provider': provider,
+          'aria-pressed': active,
+          title: label,
+          onClick: () => {
+            if (typeof onSelect === 'function') onSelect(provider)
+          },
+          style: {
+            flex: '1 1 0',
+            minWidth: 0,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            padding: '4px 8px',
+            borderRadius: '6px',
+            border: active
+              ? '1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.16))'
+              : '1px solid transparent',
+            background: active
+              ? 'var(--dsw-alias-interactive-bg-hover, var(--dsw-alias-bg-layer-2))'
+              : 'transparent',
+            color: active
+              ? 'var(--dsw-alias-label-primary)'
+              : 'var(--dsw-alias-label-secondary)',
+            fontFamily: 'inherit',
+            fontSize: '11px',
+            lineHeight: '16px',
+            fontWeight: active ? 600 : 500,
+            cursor: 'pointer',
+            transition: 'background 150ms ease, color 150ms ease',
+          },
+        }, label)
+      })))
+    }
+
+    function QuotaPanel({ view, t, panelRef, pos, onSelectProvider }) {
       const hasSections = Array.isArray(view.sections) && view.sections.length > 0
+      const hasProviderSwitch = Array.isArray(view.availableProviders) && view.availableProviders.length > 1
       return h('div', {
         ref: panelRef,
         role: 'dialog',
         'aria-label': t('quotaTitle'),
         'data-quota-status': view.status,
+        'data-quota-provider': view.provider ?? undefined,
         style: {
           position: 'fixed',
           left: `${pos.left}px`,
@@ -1222,6 +1435,7 @@ window.__ModuleLoader__.load({
         },
       },
       h('div', {
+        'data-quota-header': 'true',
         style: {
           flex: 'none',
           display: 'flex',
@@ -1258,7 +1472,14 @@ window.__ModuleLoader__.load({
           whiteSpace: 'nowrap',
         },
       }, t('quotaStale')) : null),
+      hasProviderSwitch ? h(QuotaProviderSwitch, {
+        providers: view.availableProviders,
+        activeProvider: view.provider,
+        onSelect: onSelectProvider,
+        t,
+      }) : null,
       h('div', {
+        'data-quota-body': 'true',
         style: {
           flex: '1 1 auto',
           minHeight: 0,
@@ -1325,12 +1546,21 @@ window.__ModuleLoader__.load({
 
     function AgyQuotaDock({ t }) {
       const [snapshot, setSnapshot] = React.useState(undefined)
+      const [provider, setProvider] = React.useState(() => readQuotaProvider())
       const [open, setOpen] = React.useState(false)
       const [clockTick, setClockTick] = React.useState(0)
       const narrow = useNarrowViewport()
       const [pos, setPos] = React.useState(null)
       const anchorRef = React.useRef(null)
       const panelRef = React.useRef(null)
+
+      React.useEffect(() => subscribeQuotaProvider(setProvider), [])
+
+      const selectProvider = (nextProvider) => {
+        const persisted = writeQuotaProvider(nextProvider)
+        setProvider(persisted)
+        notifyQuotaProvider(persisted)
+      }
 
       React.useEffect(() => {
         let disposed = false
@@ -1392,7 +1622,7 @@ window.__ModuleLoader__.load({
       }, [open])
 
       void clockTick
-      const view = quotaPresentation(snapshot, t, Date.now())
+      const view = quotaPresentation(snapshot, t, Date.now(), undefined, provider)
       const rowsLength = view.rows.length
 
       const place = () => {
@@ -1450,6 +1680,7 @@ window.__ModuleLoader__.load({
         ref: anchorRef,
         type: 'button',
         'data-agy-quota': view.status,
+        'data-agy-provider': view.provider,
         'aria-label': view.text,
         title: narrow ? view.text : undefined,
         'aria-haspopup': 'dialog',
@@ -1478,7 +1709,7 @@ window.__ModuleLoader__.load({
       }, narrow ? view.mobileText : view.text)
 
       const panel = open && pos !== null
-        ? createPortal(h(QuotaPanel, { view, t, panelRef, pos }), document.body)
+        ? createPortal(h(QuotaPanel, { view, t, panelRef, pos, onSelectProvider: selectProvider }), document.body)
         : null
 
       return h(React.Fragment, null, pill, panel)
@@ -1711,9 +1942,17 @@ window.__ModuleLoader__.load({
           locale: NAMESPACE,
         }, AgyProgressRow)), '@xgone/dsh-subagent-antigravity.toolview')
       },
-      // Test-only export for unit-testing pure quota formatting and sorting helpers.
+      // Test-only export for unit-testing pure quota formatting, provider filtering, and persistence helpers.
       __test: {
         dictionaries,
+        QUOTA_PROVIDER_STORAGE_KEY,
+        DEFAULT_QUOTA_PROVIDER,
+        normalizeQuotaProvider,
+        quotaGroupProvider,
+        quotaProviderLabel,
+        readQuotaProvider,
+        writeQuotaProvider,
+        filterQuotaSnapshot,
         quotaWindowKey,
         quotaWindowSortKey,
         quotaWindowLabel,
@@ -1730,6 +1969,7 @@ window.__ModuleLoader__.load({
         QuotaBarRow,
         QuotaSection,
         QuotaEmptyState,
+        QuotaProviderSwitch,
         QuotaPanel,
       },
     }

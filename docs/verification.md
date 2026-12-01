@@ -210,6 +210,27 @@ dangerously-skip-permissions`), served on its own port, driven through the Web U
   `agy-quota` requests; dispatching `visibilitychange` back to `visible` issued
   two (one per live dock mount) that the Host coalesced into a single probe.
 
+## Quota panel reset-time redesign
+
+- The panel used one absolute format and the label "重置于" for every row, so a
+  weekly reset, a 5-hour reset and the header's earliest reset all looked alike.
+- Now each row reads `下次重置 <relative>（<absolute>）`: a 5-hour window shows
+  `今天/明天 HH:mm`, weekly/monthly rows add the weekday, every row carries an
+  explicit window chip, and rows sort 5-hour → week → month → other. The header
+  names the earliest window, and the footer adds a relative "updated" time.
+- Second pass (design by the agy child, not prescribed): the panel became two
+  window sections (a framed short-window card with a brand dot, an open long-
+  window area), rows sorted tightest-first inside each section with four
+  emphasis levels (`critical`/`warn`/`normal`/`full`), relative countdown on the
+  left and the exact time on the right, a fixed header (with a stale badge) and
+  footer (`更新于 2分钟前 · 11:29`) around a scrolling body. Width 304 px.
+- Verified by rendering the reported snapshot (Gemini week 42% / 5h 100%, Claude
+  week 66% / 5h 33%, now 2026-12-01 11:31) through the client model: sections
+  `5 小时窗口` (badge 偏紧, rows 33% warn / 100% full) then `周窗口`
+  (42% warn / 66% normal); footer `更新于 11:29（2分钟前）`. `npm test` 90 passed.
+- Visual layout still needs a human check in the real Web UI (the automated
+  browser connection was unavailable during this verification).
+
 ## What this record does not claim
 
 - It does not benchmark Antigravity model quality or compare models.

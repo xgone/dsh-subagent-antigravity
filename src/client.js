@@ -26,6 +26,7 @@ window.__ModuleLoader__.load({
         quotaUnavailable: 'Agy quota unavailable',
         quotaUnavailableHelp: 'Check that the Agy CLI is installed and signed in.',
         quotaSignIn: 'Sign in to agy in a terminal',
+        quotaSignInHelp: 'Run agy login in a terminal, then refresh.',
         toolStatePreparing: 'preparing',
         toolStateRunning: 'running',
         toolStateDone: 'done',
@@ -35,17 +36,30 @@ window.__ModuleLoader__.load({
         toolArguments: 'arguments',
         toolExitCode: 'exit {code}',
         quotaTitle: 'Agy account quota',
-        quotaNextReset: 'Next reset {time}',
+        quotaLocale: 'en',
+        quotaNextReset: 'Earliest reset: {window} · {absolute} ({relative})',
         quotaRemaining: '{window} {percent}% left',
         quotaShort: '{window} {percent}%',
         quotaMobile: 'Agy·{percent}%',
-        quotaReset: 'resets {time}',
-        quotaLastUpdated: 'Updated {time}',
+        quotaReset: 'Next reset {relative} ({absolute})',
+        quotaResetExpired: 'Resetting soon (expired)',
+        quotaResetSoon: 'Resetting soon',
+        quotaResetExpiredTag: 'expired',
+        quotaToday: 'Today',
+        quotaTomorrow: 'Tomorrow',
+        quotaLastUpdated: 'Updated {time} ({relative})',
+        quotaUpdatedRelative: 'Updated {relative}',
         quotaStale: 'stale',
+        quotaBadgeTight: 'Tight',
+        quotaBadgeLow: 'Low',
         quotaWindowFiveHours: '5h',
         quotaWindowWeek: 'week',
         quotaWindowMonth: 'month',
         quotaWindowOther: 'limit',
+        quotaWindowChipFiveHours: '5h window',
+        quotaWindowChipWeek: 'Weekly window',
+        quotaWindowChipMonth: 'Monthly window',
+        quotaWindowChipOther: '{window} window',
         permissionMode: 'Antigravity permission mode',
         permissionModeHelp: 'Headless runs cannot answer approval prompts. Auto mode may be unavailable for some accounts; in that case the CLI falls back to Default.',
         permissionDefault: 'Default — sandboxed; approval prompts can block commands',
@@ -97,6 +111,7 @@ window.__ModuleLoader__.load({
         quotaUnavailable: 'Agy 额度暂不可用',
         quotaUnavailableHelp: '请检查 Agy CLI 是否已安装并登录。',
         quotaSignIn: '需在终端登录 agy',
+        quotaSignInHelp: '请在终端运行 agy login 登录后刷新。',
         toolStatePreparing: '准备中',
         toolStateRunning: '运行中',
         toolStateDone: '已完成',
@@ -106,17 +121,30 @@ window.__ModuleLoader__.load({
         toolArguments: '参数',
         toolExitCode: '退出码 {code}',
         quotaTitle: 'Agy 账号额度',
-        quotaNextReset: '下次重置 {time}',
+        quotaLocale: 'zh-CN',
+        quotaNextReset: '最早重置：{window} · {absolute}（{relative}）',
         quotaRemaining: '{window} 剩余 {percent}%',
         quotaShort: '{window} {percent}%',
         quotaMobile: 'Agy·{percent}%',
-        quotaReset: '重置于 {time}',
-        quotaLastUpdated: '更新于 {time}',
+        quotaReset: '下次重置 {relative}（{absolute}）',
+        quotaResetExpired: '即将重置（已过期）',
+        quotaResetSoon: '即将重置',
+        quotaResetExpiredTag: '已过期',
+        quotaToday: '今天',
+        quotaTomorrow: '明天',
+        quotaLastUpdated: '更新于 {time}（{relative}）',
+        quotaUpdatedRelative: '更新于 {relative}',
         quotaStale: '缓存数据',
+        quotaBadgeTight: '偏紧',
+        quotaBadgeLow: '告急',
         quotaWindowFiveHours: '5 小时',
         quotaWindowWeek: '周',
         quotaWindowMonth: '月',
         quotaWindowOther: '限额',
+        quotaWindowChipFiveHours: '5 小时窗口',
+        quotaWindowChipWeek: '周窗口',
+        quotaWindowChipMonth: '月窗口',
+        quotaWindowChipOther: '{window}窗口',
         permissionMode: 'Antigravity 权限模式',
         permissionModeHelp: '无头运行无法回应审批提示。部分账号不支持 Auto；遇到这种情况时，CLI 会回退到 Default。',
         permissionDefault: 'Default：使用沙箱；需要审批的命令可能无法执行',
@@ -528,20 +556,199 @@ window.__ModuleLoader__.load({
     const AGY_QUOTA_REFRESH_MS = 5 * 60_000
     /** One follow-up read after a restored (stale) snapshot so the background probe lands. */
     const AGY_QUOTA_REVALIDATE_MS = 15_000
+    /** Keep relative reset/update times fresh while the quota popover stays open. */
+    const AGY_QUOTA_CLOCK_TICK_MS = 30_000
+    const ONE_DAY_MS = 24 * 60 * 60_000
+
+    const QUOTA_WINDOW_ORDER = {
+      five_hours: 0,
+      week: 1,
+      month: 2,
+      other: 3,
+    }
+
+    function toEpochMs(value, fallback = Date.now()) {
+      if (typeof value === 'number' && Number.isFinite(value)) return value
+      if (value instanceof Date && Number.isFinite(value.getTime())) return value.getTime()
+      if (typeof value === 'string') {
+        const parsed = Date.parse(value)
+        if (Number.isFinite(parsed)) return parsed
+      }
+      return fallback
+    }
+
+    function resolveQuotaLocale(t, explicitLocale) {
+      if (typeof explicitLocale === 'string' && explicitLocale !== '') return explicitLocale
+      if (typeof t === 'function') {
+        const fromDict = t('quotaLocale')
+        if (typeof fromDict === 'string' && fromDict !== '' && fromDict !== 'quotaLocale') return fromDict
+      }
+      return undefined
+    }
+
+    function quotaWindowKey(bucket) {
+      if (typeof bucket === 'string' && Object.hasOwn(QUOTA_WINDOW_ORDER, bucket)) return bucket
+      const raw = typeof bucket === 'string'
+        ? bucket
+        : `${bucket?.window ?? ''} ${bucket?.name ?? ''}`
+      const key = raw.toLowerCase()
+      if (/five.?hour|5.?hours?|5h/u.test(key)) return 'five_hours'
+      if (/weekly|week|7.?days?/u.test(key)) return 'week'
+      if (/monthly|month|30.?days?/u.test(key)) return 'month'
+      return 'other'
+    }
+
+    function quotaWindowSortKey(bucket) {
+      return QUOTA_WINDOW_ORDER[quotaWindowKey(bucket)] ?? QUOTA_WINDOW_ORDER.other
+    }
 
     function quotaWindowLabel(bucket, t) {
-      const key = `${bucket.window ?? ''} ${bucket.name ?? ''}`.toLowerCase()
-      if (/five.?hour|5.?hours?|5h/u.test(key)) return t('quotaWindowFiveHours')
-      if (/weekly|week|7.?days?/u.test(key)) return t('quotaWindowWeek')
-      if (/monthly|month/u.test(key)) return t('quotaWindowMonth')
+      const key = quotaWindowKey(bucket)
+      if (key === 'five_hours') return t('quotaWindowFiveHours')
+      if (key === 'week') return t('quotaWindowWeek')
+      if (key === 'month') return t('quotaWindowMonth')
       return bucket.window || bucket.name || t('quotaWindowOther')
     }
 
-    function quotaDate(value) {
-      const date = new Date(value)
-      return Number.isFinite(date.getTime())
-        ? date.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })
-        : null
+    function quotaWindowChipLabel(bucket, t) {
+      const key = quotaWindowKey(bucket)
+      if (key === 'five_hours') return t('quotaWindowChipFiveHours')
+      if (key === 'week') return t('quotaWindowChipWeek')
+      if (key === 'month') return t('quotaWindowChipMonth')
+      const fallback = bucket?.window || bucket?.name || t('quotaWindowOther')
+      return t('quotaWindowChipOther', { window: fallback })
+    }
+
+    function isSameLocalDay(a, b) {
+      return a.getFullYear() === b.getFullYear()
+        && a.getMonth() === b.getMonth()
+        && a.getDate() === b.getDate()
+    }
+
+    function isTomorrowLocalDay(target, nowDate) {
+      const tomorrow = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate() + 1)
+      return isSameLocalDay(target, tomorrow)
+    }
+
+    function formatClockTime(date, locale) {
+      return date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    }
+
+    function formatMonthDay(date, locale) {
+      return date.toLocaleDateString(locale, { month: 'short', day: 'numeric' })
+    }
+
+    function relativeDayWord(offsetDays, t, locale) {
+      const key = offsetDays === 0 ? 'quotaToday' : 'quotaTomorrow'
+      if (typeof t === 'function') {
+        const translated = t(key)
+        if (typeof translated === 'string' && translated !== '' && translated !== key) return translated
+      }
+      const rtfAuto = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' })
+      const word = rtfAuto.format(offsetDays, 'day')
+      const resolved = rtfAuto.resolvedOptions().locale ?? ''
+      return /^zh/iu.test(resolved) || word.length === 0
+        ? word
+        : `${word[0].toUpperCase()}${word.slice(1)}`
+    }
+
+    function quotaRelative(iso, now = Date.now(), locale) {
+      const targetMs = toEpochMs(iso, Number.NaN)
+      if (!Number.isFinite(targetMs)) return null
+      const nowMs = toEpochMs(now)
+      const diffMs = targetMs - nowMs
+      const sign = diffMs < 0 ? -1 : 1
+      const absMs = Math.abs(diffMs)
+      const rtfAlways = new Intl.RelativeTimeFormat(locale, { numeric: 'always' })
+      const rtfAuto = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' })
+      const resolved = rtfAlways.resolvedOptions().locale ?? ''
+      const isZh = /^zh/iu.test(resolved)
+
+      if (absMs < 1000) {
+        return diffMs > 0 ? rtfAlways.format(1, 'second') : rtfAuto.format(0, 'second')
+      }
+      const absSec = Math.round(absMs / 1000)
+      if (absSec < 60) {
+        return rtfAlways.format(sign * absSec, 'second')
+      }
+      const absMin = Math.round(absSec / 60)
+      if (absMin < 60) {
+        return rtfAlways.format(sign * absMin, 'minute')
+      }
+      if (absMin < 120) {
+        const remMin = absMin - 60
+        if (remMin === 0) return rtfAlways.format(sign * 1, 'hour')
+        if (isZh) return sign > 0 ? `1小时${remMin}分钟后` : `1小时${remMin}分钟前`
+        return sign > 0 ? `in 1h ${remMin}m` : `1h ${remMin}m ago`
+      }
+      if (absMin < 1440) {
+        const absHours = Math.round(absMin / 60)
+        if (absHours < 24) return rtfAlways.format(sign * absHours, 'hour')
+        return rtfAlways.format(sign * 1, 'day')
+      }
+      const absDays = Math.max(1, Math.floor(absMin / 1440))
+      return rtfAlways.format(sign * absDays, 'day')
+    }
+
+    function quotaResetAt(iso, windowKey, now = Date.now(), locale, t) {
+      const targetMs = toEpochMs(iso, Number.NaN)
+      if (!Number.isFinite(targetMs)) return null
+      const target = new Date(targetMs)
+      const nowMs = toEpochMs(now)
+      const nowDate = new Date(nowMs)
+      const key = quotaWindowKey(windowKey)
+      const time = formatClockTime(target, locale)
+      const isShort = key === 'five_hours' || (key === 'other' && (targetMs - nowMs) <= ONE_DAY_MS)
+
+      if (isShort) {
+        if (isSameLocalDay(target, nowDate)) return `${relativeDayWord(0, t, locale)} ${time}`
+        if (isTomorrowLocalDay(target, nowDate)) return `${relativeDayWord(1, t, locale)} ${time}`
+        return `${formatMonthDay(target, locale)} ${time}`
+      }
+      const weekday = target.toLocaleDateString(locale, { weekday: 'short' })
+      return `${formatMonthDay(target, locale)} ${weekday} ${time}`
+    }
+
+    function quotaResetLine(iso, windowKey, now, t, locale) {
+      const targetMs = toEpochMs(iso, Number.NaN)
+      if (!Number.isFinite(targetMs)) return null
+      const nowMs = toEpochMs(now)
+      if (targetMs <= nowMs) {
+        return { text: t('quotaResetExpired'), expired: true, relative: null, absolute: null }
+      }
+      const resolvedLocale = resolveQuotaLocale(t, locale)
+      const relative = quotaRelative(targetMs, nowMs, resolvedLocale)
+      const absolute = quotaResetAt(targetMs, windowKey, nowMs, resolvedLocale, t)
+      return {
+        text: t('quotaReset', { relative, absolute }),
+        expired: false,
+        relative,
+        absolute,
+      }
+    }
+
+    function quotaUpdatedInfo(iso, now, t, locale) {
+      const targetMs = toEpochMs(iso, Number.NaN)
+      if (!Number.isFinite(targetMs)) return null
+      const nowMs = toEpochMs(now)
+      const target = new Date(targetMs)
+      const nowDate = new Date(nowMs)
+      const resolvedLocale = resolveQuotaLocale(t, locale)
+      const clock = formatClockTime(target, resolvedLocale)
+      const time = isSameLocalDay(target, nowDate)
+        ? clock
+        : `${formatMonthDay(target, resolvedLocale)} ${clock}`
+      const relative = quotaRelative(Math.min(targetMs, nowMs), nowMs, resolvedLocale)
+      return {
+        relativeText: t('quotaUpdatedRelative', { relative }),
+        clockText: time,
+        fullText: t('quotaLastUpdated', { time, relative }),
+        relative,
+      }
+    }
+
+    function quotaUpdatedLine(iso, now, t, locale) {
+      return quotaUpdatedInfo(iso, now, t, locale)?.fullText ?? null
     }
 
     function quotaTone(fraction) {
@@ -550,26 +757,152 @@ window.__ModuleLoader__.load({
       return 'var(--dsw-alias-state-success-primary)'
     }
 
-    function quotaPresentation(snapshot, t) {
+    function quotaRowEmphasis(fraction) {
+      if (fraction === 1) return 'full'
+      if (fraction < 0.2) return 'critical'
+      if (fraction < 0.5) return 'warn'
+      return 'normal'
+    }
+
+    function quotaSectionKey(bucket, windowKey) {
+      if (windowKey !== 'other') return windowKey
+      const raw = (bucket?.window || bucket?.name || 'other').trim().toLowerCase()
+      return `other:${raw}`
+    }
+
+    function collectQuotaBuckets(snapshot) {
+      if (snapshot === undefined || snapshot.status === 'unavailable' || !Array.isArray(snapshot.groups)) {
+        return []
+      }
+      return snapshot.groups.flatMap(group => (Array.isArray(group?.buckets) ? group.buckets : [])
+        .filter(bucket => typeof bucket?.remainingFraction === 'number'
+          && Number.isFinite(bucket.remainingFraction)
+          && bucket.remainingFraction >= 0
+          && bucket.remainingFraction <= 1)
+        .map(bucket => ({ group: group.name ?? 'Agy', bucket })))
+    }
+
+    function quotaRowsView(snapshot, t, now = Date.now(), locale) {
+      const buckets = collectQuotaBuckets(snapshot)
+      const nowMs = toEpochMs(now)
+      const resolvedLocale = resolveQuotaLocale(t, locale)
+      const sectionOrder = new Map()
+      return buckets
+        .map(({ group, bucket }, index) => {
+          const windowKey = quotaWindowKey(bucket)
+          const sectionKey = quotaSectionKey(bucket, windowKey)
+          if (!sectionOrder.has(sectionKey)) sectionOrder.set(sectionKey, sectionOrder.size)
+          const windowChip = quotaWindowChipLabel(bucket, t)
+          const resetInfo = typeof bucket.resetTime === 'string'
+            ? quotaResetLine(bucket.resetTime, windowKey, nowMs, t, resolvedLocale)
+            : null
+          const resetPrimary = resetInfo === null
+            ? null
+            : resetInfo.expired ? t('quotaResetSoon') : resetInfo.relative
+          const resetSecondary = resetInfo === null
+            ? null
+            : resetInfo.expired ? t('quotaResetExpiredTag') : resetInfo.absolute
+          return {
+            index,
+            sortKey: quotaWindowSortKey(bucket),
+            sectionRank: sectionOrder.get(sectionKey),
+            key: `${group}-${bucket.name ?? bucket.window ?? 'bucket'}-${index}`,
+            group,
+            windowKey,
+            sectionKey,
+            windowChip,
+            label: `${group} · ${windowChip}`,
+            percent: Math.round(bucket.remainingFraction * 100),
+            fraction: bucket.remainingFraction,
+            full: bucket.remainingFraction === 1,
+            emphasis: quotaRowEmphasis(bucket.remainingFraction),
+            resetTime: typeof bucket.resetTime === 'string' ? bucket.resetTime : null,
+            reset: resetInfo?.text ?? null,
+            resetPrimary,
+            resetSecondary,
+            resetExpired: resetInfo?.expired ?? false,
+          }
+        })
+        .sort((a, b) => a.sortKey - b.sortKey
+          || a.sectionRank - b.sectionRank
+          || a.fraction - b.fraction
+          || a.index - b.index)
+        .map(({ index: _index, sortKey: _sortKey, sectionRank: _sectionRank, ...row }) => row)
+    }
+
+    function quotaSectionsView(rows, t) {
+      if (!Array.isArray(rows) || rows.length === 0) return []
+      const grouped = new Map()
+      for (const row of rows) {
+        const key = row.sectionKey ?? row.windowKey
+        let section = grouped.get(key)
+        if (section === undefined) {
+          section = {
+            key,
+            windowKey: row.windowKey,
+            tier: row.windowKey === 'five_hours' ? 'short' : 'long',
+            title: row.windowChip,
+            rows: [],
+            minFraction: row.fraction,
+            tightest: false,
+            badge: null,
+            badgeText: null,
+          }
+          grouped.set(key, section)
+        }
+        section.rows.push(row)
+        if (row.fraction < section.minFraction) section.minFraction = row.fraction
+      }
+      const sections = [...grouped.values()]
+      const overallMin = Math.min(...sections.map(section => section.minFraction))
+      const tightestSection = overallMin < 0.5
+        ? sections.find(section => section.minFraction === overallMin)
+        : undefined
+      if (tightestSection !== undefined) tightestSection.tightest = true
+      for (const section of sections) {
+        if (section.minFraction < 0.2) {
+          section.badge = 'low'
+          section.badgeText = t('quotaBadgeLow')
+        } else if (section.tightest && section.minFraction < 0.5) {
+          section.badge = 'tight'
+          section.badgeText = t('quotaBadgeTight')
+        }
+      }
+      return sections
+    }
+
+    function quotaPresentation(snapshot, t, now = Date.now(), locale) {
       const empty = (status, reason) => {
         const text = status === 'loading'
           ? t('quotaLoading')
           : reason === 'auth' ? t('quotaSignIn') : t('quotaUnavailable')
-        return { text, mobileText: text, status, low: false, rows: [], nextReset: null }
+        const emptyState = status === 'loading'
+          ? 'loading'
+          : reason === 'auth' ? 'auth' : 'unavailable'
+        return {
+          text,
+          mobileText: text,
+          status,
+          reason: reason ?? null,
+          emptyState,
+          low: false,
+          rows: [],
+          sections: [],
+          nextReset: null,
+          updated: null,
+          updatedText: null,
+        }
       }
       if (snapshot === undefined) return empty('loading')
       if (snapshot.status === 'unavailable' || !Array.isArray(snapshot.groups)) {
         return empty('unavailable', snapshot.reason)
       }
 
-      const buckets = snapshot.groups.flatMap(group => (Array.isArray(group?.buckets) ? group.buckets : [])
-        .filter(bucket => typeof bucket?.remainingFraction === 'number'
-          && Number.isFinite(bucket.remainingFraction)
-          && bucket.remainingFraction >= 0
-          && bucket.remainingFraction <= 1)
-        .map(bucket => ({ group: group.name ?? 'Agy', bucket })))
+      const buckets = collectQuotaBuckets(snapshot)
       if (buckets.length === 0) return empty('unavailable')
 
+      const nowMs = toEpochMs(now)
+      const resolvedLocale = resolveQuotaLocale(t, locale)
       const windows = new Map()
       for (const item of buckets) {
         const key = `${item.bucket.window ?? ''} ${item.bucket.name ?? ''}`.trim().toLowerCase()
@@ -582,20 +915,32 @@ window.__ModuleLoader__.load({
         percent: Math.round(bucket.remainingFraction * 100),
       }))
       const stale = snapshot.status === 'stale' ? ` · ${t('quotaStale')}` : ''
-      const rows = buckets.map(({ group, bucket }, index) => ({
-        key: `${group}-${bucket.name ?? bucket.window ?? index}`,
-        // Localize known rolling windows; keep the CLI's own label as the fallback.
-        label: `${group} · ${quotaWindowLabel(bucket, t)}`,
-        percent: Math.round(bucket.remainingFraction * 100),
-        fraction: bucket.remainingFraction,
-        reset: typeof bucket.resetTime === 'string' ? quotaDate(bucket.resetTime) : null,
-      }))
-      const nextReset = buckets
-        .map(({ bucket }) => bucket.resetTime)
-        .filter(value => typeof value === 'string'
-          && Number.isFinite(Date.parse(value))
-          && Date.parse(value) > Date.now())
-        .sort((a, b) => Date.parse(a) - Date.parse(b))[0] ?? null
+      const rows = quotaRowsView(snapshot, t, nowMs, resolvedLocale)
+      const sections = quotaSectionsView(rows, t)
+
+      const earliest = buckets
+        .map(({ bucket }) => ({
+          bucket,
+          resetMs: typeof bucket.resetTime === 'string' ? Date.parse(bucket.resetTime) : Number.NaN,
+          windowKey: quotaWindowKey(bucket),
+          sortKey: quotaWindowSortKey(bucket),
+        }))
+        .filter(item => Number.isFinite(item.resetMs) && item.resetMs > nowMs)
+        .sort((a, b) => a.resetMs - b.resetMs || a.sortKey - b.sortKey)[0]
+      const nextReset = earliest === undefined
+        ? null
+        : {
+          at: earliest.bucket.resetTime,
+          windowKey: earliest.windowKey,
+          windowLabel: quotaWindowChipLabel(earliest.bucket, t),
+          absolute: quotaResetAt(earliest.resetMs, earliest.windowKey, nowMs, resolvedLocale, t),
+          relative: quotaRelative(earliest.resetMs, nowMs, resolvedLocale),
+        }
+      const updated = typeof snapshot.fetchedAt === 'string'
+        ? quotaUpdatedInfo(snapshot.fetchedAt, nowMs, t, resolvedLocale)
+        : null
+      const updatedText = updated?.fullText ?? null
+
       // Narrow viewports have no room for per-window labels; show the tightest
       // remaining percentage only, with the full reading kept for the panel.
       const worstPercent = Math.round(unique[0].bucket.remainingFraction * 100)
@@ -603,43 +948,355 @@ window.__ModuleLoader__.load({
         text: `${t('quotaLabel')} ${compact.join(' · ')}${stale}`,
         mobileText: t('quotaMobile', { percent: worstPercent }),
         status: snapshot.status === 'stale' ? 'stale' : 'ready',
+        reason: null,
+        emptyState: null,
         low: unique[0].bucket.remainingFraction <= 0.1,
         rows,
+        sections,
         nextReset,
+        updated,
+        updatedText,
       }
     }
 
-    function QuotaBarRow({ row, t }) {
-      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' } },
-        h('div', {
-          style: {
-            display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '12px',
-            fontSize: '12px', color: 'var(--dsw-alias-label-primary)',
-          },
+    function QuotaBarRow({ row }) {
+      const emphasis = row.emphasis ?? quotaRowEmphasis(row.fraction)
+      const isUrgent = emphasis === 'critical' || emphasis === 'warn'
+      const isFull = emphasis === 'full'
+      return h('div', {
+        'data-emphasis': emphasis,
+        'data-window': row.windowKey,
+        style: { display: 'flex', flexDirection: 'column', gap: isFull ? '3px' : '5px' },
+      },
+      h('div', {
+        style: {
+          display: 'flex',
+          alignItems: 'baseline',
+          justifyContent: 'space-between',
+          gap: '8px',
+          minWidth: 0,
         },
-        h('span', {
-          style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-        }, row.label),
-        h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, `${row.percent}%`)),
-        h('div', {
-          role: 'progressbar',
-          'aria-valuemin': 0,
-          'aria-valuemax': 100,
-          'aria-valuenow': row.percent,
-          'aria-label': row.label,
-          style: {
-            height: '6px', borderRadius: '999px', overflow: 'hidden',
-            background: 'var(--dsw-alias-bg-layer-2)',
+      },
+      h('span', {
+        title: row.group,
+        style: {
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+          minWidth: 0,
+          flex: '1 1 auto',
+          fontSize: '12px',
+          lineHeight: '16px',
+          fontWeight: isUrgent ? 500 : 400,
+          color: isFull ? 'var(--dsw-alias-label-secondary)' : 'var(--dsw-alias-label-primary)',
+        },
+      }, row.group),
+      h('span', {
+        style: {
+          flex: 'none',
+          fontVariantNumeric: 'tabular-nums',
+          fontSize: isUrgent ? '13px' : isFull ? '11px' : '12px',
+          lineHeight: '16px',
+          fontWeight: isUrgent ? 600 : 500,
+          color: isUrgent
+            ? quotaTone(row.fraction)
+            : isFull ? 'var(--dsw-alias-label-tertiary)' : 'var(--dsw-alias-label-secondary)',
+        },
+      }, `${row.percent}%`)),
+      h('div', {
+        role: 'progressbar',
+        'aria-valuemin': 0,
+        'aria-valuemax': 100,
+        'aria-valuenow': row.percent,
+        'aria-label': row.label,
+        style: {
+          height: isUrgent ? '5px' : isFull ? '3px' : '4px',
+          borderRadius: '999px',
+          overflow: 'hidden',
+          background: 'var(--dsw-alias-bg-layer-2, rgba(127, 127, 127, 0.14))',
+        },
+      }, h('div', {
+        style: {
+          width: `${row.percent}%`,
+          height: '100%',
+          borderRadius: '999px',
+          background: quotaTone(row.fraction),
+          opacity: isFull ? 0.35 : isUrgent ? 1 : 0.85,
+          transition: 'width 200ms ease',
+        },
+      })),
+      row.resetPrimary === null ? null : h('div', {
+        'data-reset-muted': isFull ? 'true' : undefined,
+        'data-reset-expired': row.resetExpired ? 'true' : undefined,
+        title: row.reset ?? undefined,
+        style: {
+          display: 'flex',
+          alignItems: 'baseline',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          columnGap: '8px',
+          rowGap: '2px',
+          fontSize: '11px',
+          lineHeight: '15px',
+          fontVariantNumeric: 'tabular-nums',
+        },
+      },
+      h('span', {
+        style: {
+          display: 'inline-flex',
+          alignItems: 'baseline',
+          gap: '4px',
+          minWidth: 0,
+          fontWeight: isUrgent ? 500 : 400,
+          color: row.resetExpired
+            ? 'var(--dsw-alias-state-warn-primary)'
+            : isFull ? 'var(--dsw-alias-label-tertiary)' : 'var(--dsw-alias-label-secondary)',
+        },
+      },
+      h('span', { 'aria-hidden': 'true', style: { fontSize: '10px', opacity: 0.75 } }, '↻'),
+      h('span', null, row.resetPrimary)),
+      row.resetSecondary === null ? null : h('span', {
+        style: {
+          flex: 'none',
+          color: 'var(--dsw-alias-label-tertiary)',
+          opacity: isFull ? 0.85 : 1,
+        },
+      }, row.resetSecondary)))
+    }
+
+    function QuotaSection({ section, divider = false }) {
+      const isShort = section.tier === 'short'
+      const markerStyle = isShort
+        ? {
+          flex: 'none',
+          width: '6px',
+          height: '6px',
+          borderRadius: '999px',
+          background: section.badge === 'low'
+            ? 'var(--dsw-alias-state-error-primary)'
+            : 'var(--dsw-alias-brand-primary, var(--dsw-alias-label-primary))',
+        }
+        : {
+          flex: 'none',
+          boxSizing: 'border-box',
+          width: '6px',
+          height: '6px',
+          borderRadius: section.windowKey === 'week' ? '999px' : '2px',
+          border: '1.5px solid var(--dsw-alias-label-tertiary)',
+          background: 'transparent',
+        }
+
+      return h('section', {
+        'data-quota-section': section.key,
+        'data-window': section.windowKey,
+        'data-window-tier': section.tier,
+        'data-tightest': section.tightest ? 'true' : undefined,
+        style: isShort
+          ? {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '10px',
+            padding: '10px',
+            borderRadius: '10px',
+            background: 'var(--dsw-alias-bg-layer-1, rgba(127, 127, 127, 0.06))',
+            border: '1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.14))',
+          }
+          : {
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '10px',
+            padding: divider ? '10px 2px 0' : '2px 2px 0',
+            borderTop: divider ? '1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.14))' : 'none',
           },
-        }, h('div', {
-          style: {
-            width: `${row.percent}%`, height: '100%', borderRadius: '999px',
-            background: quotaTone(row.fraction), transition: 'width 200ms ease',
-          },
-        })),
-        row.reset === null ? null : h('span', {
-          style: { fontSize: '11px', color: 'var(--dsw-alias-label-secondary)' },
-        }, t('quotaReset', { time: row.reset })))
+      },
+      h('div', {
+        style: {
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '8px',
+          minWidth: 0,
+        },
+      },
+      h('div', {
+        style: { display: 'flex', alignItems: 'center', gap: '6px', minWidth: 0, flex: '1 1 auto' },
+      },
+      h('span', { 'aria-hidden': 'true', style: markerStyle }),
+      h('span', {
+        title: section.title,
+        style: {
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+          minWidth: 0,
+          fontSize: '11px',
+          lineHeight: '16px',
+          letterSpacing: '0.01em',
+          fontWeight: isShort ? 600 : 500,
+          color: isShort ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-label-secondary)',
+        },
+      }, section.title)),
+      section.badgeText === null ? null : h('span', {
+        'data-section-badge': section.badge,
+        style: {
+          flex: 'none',
+          padding: '0 6px',
+          borderRadius: '999px',
+          background: 'var(--dsw-alias-bg-layer-2, rgba(127, 127, 127, 0.12))',
+          color: section.badge === 'low'
+            ? 'var(--dsw-alias-state-error-primary)'
+            : 'var(--dsw-alias-state-warn-primary)',
+          fontSize: '10px',
+          fontWeight: 600,
+          lineHeight: '16px',
+          whiteSpace: 'nowrap',
+        },
+      }, section.badgeText)),
+      h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px' } },
+        ...section.rows.map(row => h(QuotaBarRow, { key: row.key, row }))))
+    }
+
+    function QuotaEmptyState({ view, t }) {
+      const helpKey = view.emptyState === 'auth'
+        ? 'quotaSignInHelp'
+        : view.emptyState === 'unavailable' ? 'quotaUnavailableHelp' : null
+      return h('div', {
+        role: 'status',
+        'data-empty-state': view.emptyState,
+        style: {
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '4px',
+          padding: '10px',
+          borderRadius: '10px',
+          background: 'var(--dsw-alias-bg-layer-1, rgba(127, 127, 127, 0.06))',
+          border: '1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.14))',
+        },
+      },
+      h('div', {
+        style: {
+          fontSize: '12px',
+          lineHeight: '17px',
+          fontWeight: view.emptyState === 'loading' ? 400 : 500,
+          color: view.emptyState === 'loading'
+            ? 'var(--dsw-alias-label-secondary)'
+            : 'var(--dsw-alias-label-primary)',
+        },
+      }, view.text),
+      helpKey === null ? null : h('div', {
+        style: {
+          fontSize: '11px',
+          lineHeight: '16px',
+          color: 'var(--dsw-alias-label-tertiary)',
+        },
+      }, t(helpKey)))
+    }
+
+    function QuotaPanel({ view, t, panelRef, pos }) {
+      const hasSections = Array.isArray(view.sections) && view.sections.length > 0
+      return h('div', {
+        ref: panelRef,
+        role: 'dialog',
+        'aria-label': t('quotaTitle'),
+        'data-quota-status': view.status,
+        style: {
+          position: 'fixed',
+          left: `${pos.left}px`,
+          top: `${pos.top}px`,
+          width: `${pos.width}px`,
+          transform: pos.transform,
+          zIndex: 2147483000,
+          boxSizing: 'border-box',
+          display: 'flex',
+          flexDirection: 'column',
+          maxHeight: `${pos.maxHeight}px`,
+          overflow: 'hidden',
+          border: '1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.16))',
+          borderRadius: 'var(--dsw-radius-lg, 12px)',
+          background: 'var(--dsw-specific-menu)',
+          backdropFilter: 'var(--dsw-menu-backdrop-filter)',
+          boxShadow: 'var(--dsw-elevation-prominent)',
+          color: 'var(--dsw-alias-label-secondary)',
+          fontSize: '12px',
+          lineHeight: '18px',
+        },
+      },
+      h('div', {
+        style: {
+          flex: 'none',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '8px',
+          padding: '12px 14px 8px',
+          minWidth: 0,
+        },
+      },
+      h('div', {
+        style: {
+          overflow: 'hidden',
+          textOverflow: 'ellipsis',
+          whiteSpace: 'nowrap',
+          minWidth: 0,
+          fontSize: '13px',
+          lineHeight: '18px',
+          fontWeight: 600,
+          color: 'var(--dsw-alias-label-primary)',
+        },
+      }, t('quotaTitle')),
+      view.status === 'stale' ? h('span', {
+        'data-quota-stale': 'true',
+        style: {
+          flex: 'none',
+          padding: '0 6px',
+          borderRadius: '999px',
+          background: 'var(--dsw-alias-bg-layer-2, rgba(127, 127, 127, 0.12))',
+          color: 'var(--dsw-alias-state-warn-primary)',
+          fontSize: '10px',
+          fontWeight: 600,
+          lineHeight: '16px',
+          whiteSpace: 'nowrap',
+        },
+      }, t('quotaStale')) : null),
+      h('div', {
+        style: {
+          flex: '1 1 auto',
+          minHeight: 0,
+          overflowY: 'auto',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: '12px',
+          padding: '2px 14px 12px',
+        },
+      },
+      ...(hasSections
+        ? view.sections.map((section, index) => h(QuotaSection, {
+          key: section.key,
+          section,
+          divider: index > 0 && section.tier !== 'short' && view.sections[index - 1].tier !== 'short',
+        }))
+        : [h(QuotaEmptyState, { key: 'empty', view, t })])),
+      view.updated === null ? null : h('div', {
+        'data-quota-footer': 'true',
+        title: view.updated.fullText,
+        style: {
+          flex: 'none',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '8px',
+          padding: '8px 14px 10px',
+          borderTop: '1px solid var(--dsw-alias-border-l2, rgba(127, 127, 127, 0.14))',
+          fontSize: '11px',
+          lineHeight: '15px',
+          color: 'var(--dsw-alias-label-tertiary)',
+          fontVariantNumeric: 'tabular-nums',
+        },
+      },
+      h('span', {
+        style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
+      }, view.updated.relativeText),
+      h('span', { style: { flex: 'none' } }, view.updated.clockText)))
     }
 
     /** Phones and other narrow surfaces get a one-number quota reading. */
@@ -669,6 +1326,7 @@ window.__ModuleLoader__.load({
     function AgyQuotaDock({ t }) {
       const [snapshot, setSnapshot] = React.useState(undefined)
       const [open, setOpen] = React.useState(false)
+      const [clockTick, setClockTick] = React.useState(0)
       const narrow = useNarrowViewport()
       const [pos, setPos] = React.useState(null)
       const anchorRef = React.useRef(null)
@@ -727,14 +1385,21 @@ window.__ModuleLoader__.load({
         }
       }, [])
 
-      const view = quotaPresentation(snapshot, t)
+      React.useEffect(() => {
+        if (!open) return undefined
+        const timer = setInterval(() => { setClockTick(value => value + 1) }, AGY_QUOTA_CLOCK_TICK_MS)
+        return () => { clearInterval(timer) }
+      }, [open])
+
+      void clockTick
+      const view = quotaPresentation(snapshot, t, Date.now())
       const rowsLength = view.rows.length
 
       const place = () => {
         const el = anchorRef.current
         if (el === null) return null
         const rect = el.getBoundingClientRect()
-        const width = Math.min(240, Math.max(200, window.innerWidth - 24))
+        const width = Math.min(304, Math.max(200, window.innerWidth - 24))
         const left = Math.min(Math.max(8, rect.left), Math.max(8, window.innerWidth - width - 8))
         // Prefer opening upward and pin the panel's BOTTOM above the trigger, so an
         // unknown rendered height can never overlap the dock. Fall back downward
@@ -758,13 +1423,18 @@ window.__ModuleLoader__.load({
           if (anchor?.contains(event.target) || panel?.contains(event.target)) return
           setOpen(false)
         }
+        const onKeyDown = event => {
+          if (event.key === 'Escape') setOpen(false)
+        }
         window.addEventListener('resize', reposition)
         window.addEventListener('scroll', reposition, true)
         document.addEventListener('pointerdown', onPointerDown, true)
+        document.addEventListener('keydown', onKeyDown)
         return () => {
           window.removeEventListener('resize', reposition)
           window.removeEventListener('scroll', reposition, true)
           document.removeEventListener('pointerdown', onPointerDown, true)
+          document.removeEventListener('keydown', onKeyDown)
         }
       }, [open, rowsLength])
 
@@ -807,49 +1477,8 @@ window.__ModuleLoader__.load({
         },
       }, narrow ? view.mobileText : view.text)
 
-      const panel = open && pos !== null && rowsLength > 0
-        ? createPortal(h('div', {
-          ref: panelRef,
-          role: 'dialog',
-          'aria-label': t('quotaTitle'),
-          style: {
-            position: 'fixed',
-            left: `${pos.left}px`,
-            top: `${pos.top}px`,
-            width: `${pos.width}px`,
-            transform: pos.transform,
-            zIndex: 2147483000,
-            boxSizing: 'border-box',
-            display: 'flex',
-            flexDirection: 'column',
-            gap: '8px',
-            padding: '12px',
-            border: '0',
-            borderRadius: 'var(--dsw-radius-lg)',
-            background: 'var(--dsw-specific-menu)',
-            backdropFilter: 'var(--dsw-menu-backdrop-filter)',
-            boxShadow: 'var(--dsw-elevation-prominent)',
-            color: 'var(--dsw-alias-label-secondary)',
-            fontSize: '12px',
-            lineHeight: '18px',
-            maxHeight: `${pos.maxHeight}px`,
-            overflowY: 'auto',
-          },
-        },
-        h('div', {
-          style: { fontSize: '12px', fontWeight: 500, color: 'var(--dsw-alias-label-primary)' },
-        }, t('quotaTitle')),
-        view.nextReset === null ? null : h('div', {
-          style: { fontSize: '11px', color: 'var(--dsw-alias-label-secondary)' },
-        }, t('quotaNextReset', { time: quotaDate(view.nextReset) ?? String(view.nextReset) })),
-        ...view.rows.map(row => h(QuotaBarRow, { key: row.key, row, t })),
-        view.status === 'stale'
-          ? h('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-state-warn-primary)' } }, t('quotaStale'))
-          : null,
-        snapshot?.fetchedAt
-          ? h('div', { style: { fontSize: '11px', color: 'var(--dsw-alias-label-tertiary)' } },
-            t('quotaLastUpdated', { time: quotaDate(snapshot.fetchedAt) ?? String(snapshot.fetchedAt) }))
-          : null), document.body)
+      const panel = open && pos !== null
+        ? createPortal(h(QuotaPanel, { view, t, panelRef, pos }), document.body)
         : null
 
       return h(React.Fragment, null, pill, panel)
@@ -1081,6 +1710,27 @@ window.__ModuleLoader__.load({
           key: 'agy_progress',
           locale: NAMESPACE,
         }, AgyProgressRow)), '@xgone/dsh-subagent-antigravity.toolview')
+      },
+      // Test-only export for unit-testing pure quota formatting and sorting helpers.
+      __test: {
+        dictionaries,
+        quotaWindowKey,
+        quotaWindowSortKey,
+        quotaWindowLabel,
+        quotaWindowChipLabel,
+        quotaRelative,
+        quotaResetAt,
+        quotaResetLine,
+        quotaUpdatedInfo,
+        quotaUpdatedLine,
+        quotaRowEmphasis,
+        quotaRowsView,
+        quotaSectionsView,
+        quotaPresentation,
+        QuotaBarRow,
+        QuotaSection,
+        QuotaEmptyState,
+        QuotaPanel,
       },
     }
   },

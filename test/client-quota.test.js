@@ -178,8 +178,8 @@ test('quotaResetLine formats upcoming resets and expired branch in zh and en', a
   })
 })
 
-test('quotaWindowSortKey and quotaRowsView sort 5h -> week -> month -> other while keeping CLI order within each window', async () => {
-  const { dictionaries, quotaWindowSortKey, quotaRowsView } = await helpersPromise
+test('quotaWindowSortKey, quotaRowsView, and quotaSectionsView group windows (5h -> week -> month -> other) and rank tightest first within each window', async () => {
+  const { dictionaries, quotaWindowSortKey, quotaRowsView, quotaSectionsView } = await helpersPromise
   const tZh = makeTranslator(dictionaries, 'zh')
   const now = new Date(2026, 11, 1, 11, 31, 0).getTime()
 
@@ -204,7 +204,7 @@ test('quotaWindowSortKey and quotaRowsView sort 5h -> week -> month -> other whi
         name: 'Claude Models',
         buckets: [
           { name: 'Monthly Limit', window: 'month', remainingFraction: 0.8, resetTime: new Date(2026, 11, 25, 0, 0, 0).toISOString() },
-          { name: 'Weekly Limit', window: 'week', remainingFraction: 0.66, resetTime: new Date(2026, 11, 3, 23, 52, 0).toISOString() },
+          { name: 'Weekly Limit', window: 'week', remainingFraction: 0.66, resetTime: new Date(2026, 11, 8, 8, 36, 0).toISOString() },
           { name: 'Five Hour Limit', window: '5h', remainingFraction: 0.33, resetTime: new Date(2026, 11, 1, 13, 36, 0).toISOString() },
         ],
       },
@@ -213,22 +213,33 @@ test('quotaWindowSortKey and quotaRowsView sort 5h -> week -> month -> other whi
 
   const rows = quotaRowsView(snapshot, tZh, now, 'zh-CN')
   assert.deepEqual(
-    rows.map(r => `${r.group}|${r.windowKey}|${r.windowChip}|${r.percent}`),
+    rows.map(r => `${r.group}|${r.windowKey}|${r.emphasis}|${r.percent}`),
     [
-      'Gemini Models|five_hours|5 小时窗口|100',
-      'Claude Models|five_hours|5 小时窗口|33',
-      'Gemini Models|week|周窗口|42',
-      'Claude Models|week|周窗口|66',
-      'Claude Models|month|月窗口|80',
-      'Gemini Models|other|burst窗口|90',
+      'Claude Models|five_hours|warn|33',
+      'Gemini Models|five_hours|full|100',
+      'Gemini Models|week|warn|42',
+      'Claude Models|week|normal|66',
+      'Claude Models|month|normal|80',
+      'Gemini Models|other|normal|90',
     ],
   )
-  assert.equal(rows[0].full, true)
-  assert.equal(rows[1].full, false)
+  assert.equal(rows[0].full, false)
+  assert.equal(rows[1].full, true)
+
+  const sections = quotaSectionsView(rows, tZh)
+  assert.deepEqual(
+    sections.map(s => `${s.key}|${s.tier}|${s.title}|${s.tightest}|${s.badge ?? 'none'}|${s.badgeText ?? ''}`),
+    [
+      'five_hours|short|5 小时窗口|true|tight|偏紧',
+      'week|long|周窗口|false|none|',
+      'month|long|月窗口|false|none|',
+      'other:burst|long|burst窗口|false|none|',
+    ],
+  )
 })
 
-test('quotaPresentation exposes structured nextReset, relative updatedText, and preserves compact/mobile pill text', async () => {
-  const { dictionaries, quotaPresentation, quotaUpdatedLine, QuotaBarRow } = await helpersPromise
+test('quotaPresentation, QuotaSection, QuotaBarRow, and QuotaPanel render grouped hierarchy, muted full rows, and preserve compact/mobile pill text', async () => {
+  const { dictionaries, quotaPresentation, quotaUpdatedLine, QuotaBarRow, QuotaSection, QuotaPanel } = await helpersPromise
   const tZh = makeTranslator(dictionaries, 'zh')
   const tEn = makeTranslator(dictionaries, 'en')
   const now = new Date(2026, 11, 1, 11, 31, 0).getTime()
@@ -245,9 +256,9 @@ test('quotaPresentation exposes structured nextReset, relative updatedText, and 
         ],
       },
       {
-        name: 'Claude Models',
+        name: 'Claude and GPT models',
         buckets: [
-          { name: 'Weekly Limit', window: 'week', remainingFraction: 0.66, resetTime: new Date(2026, 11, 3, 23, 52, 0).toISOString() },
+          { name: 'Weekly Limit', window: 'week', remainingFraction: 0.66, resetTime: new Date(2026, 11, 8, 8, 36, 0).toISOString() },
           { name: 'Five Hour Limit', window: '5h', remainingFraction: 0.33, resetTime: new Date(2026, 11, 1, 13, 36, 0).toISOString() },
         ],
       },
@@ -264,28 +275,22 @@ test('quotaPresentation exposes structured nextReset, relative updatedText, and 
     absolute: '今天 13:36',
     relative: '2小时后',
   })
-  assert.equal(
-    tZh('quotaNextReset', {
-      window: zhView.nextReset.windowLabel,
-      absolute: zhView.nextReset.absolute,
-      relative: zhView.nextReset.relative,
-    }),
-    '最早重置：5 小时窗口 · 今天 13:36（2小时后）',
-  )
   assert.equal(zhView.updatedText, '更新于 11:29（2分钟前）')
+  assert.deepEqual(zhView.updated, {
+    relativeText: '更新于 2分钟前',
+    clockText: '11:29',
+    fullText: '更新于 11:29（2分钟前）',
+    relative: '2分钟前',
+  })
 
   const enView = quotaPresentation(snapshot, tEn, now, 'en')
   assert.equal(enView.mobileText, 'Agy·33%')
   assert.equal(enView.nextReset.windowLabel, '5h window')
-  assert.equal(
-    tEn('quotaNextReset', {
-      window: enView.nextReset.windowLabel,
-      absolute: enView.nextReset.absolute,
-      relative: enView.nextReset.relative,
-    }),
-    'Earliest reset: 5h window · Today 13:36 (in 2 hours)',
-  )
   assert.equal(enView.updatedText, 'Updated 11:29 (2 minutes ago)')
+  assert.equal(enView.updated.relativeText, 'Updated 2 minutes ago')
+  assert.equal(enView.updated.clockText, '11:29')
+  assert.equal(enView.sections[0].badgeText, 'Tight')
+  assert.equal(enView.sections[1].badgeText, null)
 
   // Cross-day fetchedAt includes month/day; future skew clamps to now
   const yesterday = new Date(2026, 10, 30, 23, 45, 0).toISOString()
@@ -293,40 +298,80 @@ test('quotaPresentation exposes structured nextReset, relative updatedText, and 
   const skewedFuture = new Date(now + 10_000).toISOString()
   assert.equal(quotaUpdatedLine(skewedFuture, now, tZh, 'zh-CN'), '更新于 11:31（现在）')
 
-  // QuotaBarRow visually softens reset line for remainingFraction === 1 without altering the 100% reading
-  const fullRowEl = QuotaBarRow({ row: zhView.rows[0] })
-  const headerChildren = fullRowEl.children[0].children
-  const titleGroup = headerChildren[0].children
-  assert.equal(titleGroup[0].children[0], 'Gemini Models')
-  assert.equal(titleGroup[1].props['data-window'], 'five_hours')
-  assert.equal(titleGroup[1].children[0], '5 小时窗口')
-  assert.equal(headerChildren[1].children[0], '100%')
-  assert.equal(fullRowEl.children[1].props['aria-valuenow'], 100)
-  assert.equal(fullRowEl.children[2].props['data-reset-muted'], 'true')
-  assert.equal(fullRowEl.children[2].props.style.color, 'var(--dsw-alias-label-tertiary)')
+  // Active warn row (33%) stands out with warn color, thicker bar, and two-part scannable reset line
+  const warnRowEl = QuotaBarRow({ row: zhView.rows[0] })
+  assert.equal(warnRowEl.props['data-emphasis'], 'warn')
+  assert.equal(warnRowEl.children[0].children[0].children[0], 'Claude and GPT models')
+  assert.equal(warnRowEl.children[0].children[1].children[0], '33%')
+  assert.equal(warnRowEl.children[0].children[1].props.style.color, 'var(--dsw-alias-state-warn-primary)')
+  assert.equal(warnRowEl.children[1].props['aria-valuenow'], 33)
+  assert.equal(warnRowEl.children[1].props.style.height, '5px')
+  assert.equal(warnRowEl.children[2].props['data-reset-muted'], undefined)
+  assert.equal(warnRowEl.children[2].children[0].children[1].children[0], '2小时后')
+  assert.equal(warnRowEl.children[2].children[1].children[0], '今天 13:36')
 
-  const activeRowEl = QuotaBarRow({ row: zhView.rows[1] })
-  assert.equal(activeRowEl.children[2].props['data-reset-muted'], undefined)
-  assert.equal(activeRowEl.children[2].props.style.color, 'var(--dsw-alias-label-secondary)')
+  // Full row (100%) recedes visually without altering the exact 100% reading
+  const fullRowEl = QuotaBarRow({ row: zhView.rows[1] })
+  assert.equal(fullRowEl.props['data-emphasis'], 'full')
+  assert.equal(fullRowEl.children[0].children[0].children[0], 'Gemini Models')
+  assert.equal(fullRowEl.children[0].children[0].props.style.color, 'var(--dsw-alias-label-secondary)')
+  assert.equal(fullRowEl.children[0].children[1].children[0], '100%')
+  assert.equal(fullRowEl.children[0].children[1].props.style.color, 'var(--dsw-alias-label-tertiary)')
+  assert.equal(fullRowEl.children[1].props['aria-valuenow'], 100)
+  assert.equal(fullRowEl.children[1].props.style.height, '3px')
+  assert.equal(fullRowEl.children[1].children[0].props.style.opacity, 0.35)
+  assert.equal(fullRowEl.children[2].props['data-reset-muted'], 'true')
+  assert.equal(fullRowEl.children[2].children[0].props.style.color, 'var(--dsw-alias-label-tertiary)')
+  assert.equal(fullRowEl.children[2].children[0].children[1].children[0], '5小时后')
+  assert.equal(fullRowEl.children[2].children[1].children[0], '今天 16:31')
+
+  // Short-window section uses inset card framing; weekly section stays open and visually distinct
+  const shortSectionEl = QuotaSection({ section: zhView.sections[0] })
+  assert.equal(shortSectionEl.props['data-window'], 'five_hours')
+  assert.equal(shortSectionEl.props['data-window-tier'], 'short')
+  assert.equal(shortSectionEl.props['data-tightest'], 'true')
+  assert.ok(shortSectionEl.props.style.background.includes('--dsw-alias-bg-layer-1'))
+  assert.equal(shortSectionEl.children[0].children[1].props['data-section-badge'], 'tight')
+  assert.equal(shortSectionEl.children[0].children[1].children[0], '偏紧')
+
+  const weekSectionEl = QuotaSection({ section: zhView.sections[1] })
+  assert.equal(weekSectionEl.props['data-window'], 'week')
+  assert.equal(weekSectionEl.props['data-window-tier'], 'long')
+  assert.equal(weekSectionEl.props['data-tightest'], undefined)
+  assert.equal(weekSectionEl.props.style.background, undefined)
+  assert.equal(weekSectionEl.children[0].children[1], null)
+
+  // QuotaPanel wraps header, scrollable section body, and footer
+  const pos = { left: 16, top: 400, width: 304, transform: 'translateY(-100%)', maxHeight: 360 }
+  const panelEl = QuotaPanel({ view: zhView, t: tZh, panelRef: { current: null }, pos })
+  assert.equal(panelEl.props.role, 'dialog')
+  assert.equal(panelEl.props.style.width, '304px')
+  assert.equal(panelEl.props.style.overflow, 'hidden')
+  assert.equal(panelEl.children[1].props.style.overflowY, 'auto')
+  assert.equal(panelEl.children[1].children.length, 2)
+  assert.equal(panelEl.children[2].props['data-quota-footer'], 'true')
+  assert.equal(panelEl.children[2].children[0].children[0], '更新于 2分钟前')
+  assert.equal(panelEl.children[2].children[1].children[0], '11:29')
 })
 
-test('edge cases: global window restored, all-expired nextReset is null, 99.6% is not muted, missing resetTime omitted', async () => {
-  const { dictionaries, quotaPresentation, QuotaBarRow } = await helpersPromise
+test('edge cases: global window restored, all-expired nextReset is null, 99.6% is not muted, missing resetTime omitted, and empty/stale states render cleanly', async () => {
+  const { dictionaries, quotaPresentation, QuotaBarRow, QuotaPanel, QuotaEmptyState } = await helpersPromise
   const tZh = makeTranslator(dictionaries, 'zh')
+  const tEn = makeTranslator(dictionaries, 'en')
   const now = new Date(2026, 11, 1, 11, 31, 0).getTime()
 
   // Global window must be cleaned up after loading src/client.js.
   assert.equal(Object.prototype.hasOwnProperty.call(globalThis, 'window'), false)
 
   const snapshot = {
-    status: 'ready',
+    status: 'stale',
     fetchedAt: new Date(now - 60_000).toISOString(),
     groups: [
       {
         name: 'Gemini Models',
         buckets: [
           { name: 'Five Hour Limit', window: '5h', remainingFraction: 0.996, resetTime: new Date(now - 5_000).toISOString() },
-          { name: 'Weekly Limit', window: 'week', remainingFraction: 0.5, resetTime: null },
+          { name: 'Weekly Limit', window: 'week', remainingFraction: 0.15, resetTime: null },
         ],
       },
     ],
@@ -334,16 +379,54 @@ test('edge cases: global window restored, all-expired nextReset is null, 99.6% i
 
   const view = quotaPresentation(snapshot, tZh, now, 'zh-CN')
   assert.equal(view.nextReset, null)
+  assert.equal(view.status, 'stale')
   assert.equal(view.rows[0].percent, 100)
   assert.equal(view.rows[0].full, false)
+  assert.equal(view.rows[0].emphasis, 'normal')
   assert.equal(view.rows[0].resetExpired, true)
   assert.equal(view.rows[0].reset, '即将重置（已过期）')
+  assert.equal(view.rows[0].resetPrimary, '即将重置')
+  assert.equal(view.rows[0].resetSecondary, '已过期')
   const nearFullEl = QuotaBarRow({ row: view.rows[0] })
+  assert.equal(nearFullEl.props['data-emphasis'], 'normal')
   assert.equal(nearFullEl.children[2].props['data-reset-muted'], undefined)
   assert.equal(nearFullEl.children[2].props['data-reset-expired'], 'true')
-  assert.equal(nearFullEl.children[2].props.style.color, 'var(--dsw-alias-label-secondary)')
+  assert.equal(nearFullEl.children[2].children[0].props.style.color, 'var(--dsw-alias-state-warn-primary)')
 
+  // Critical weekly bucket triggers Low badge on weekly section even when 5h is full
+  assert.equal(view.sections[0].badge, null)
+  assert.equal(view.sections[1].badge, 'low')
+  assert.equal(view.sections[1].badgeText, '告急')
+  assert.equal(view.rows[1].emphasis, 'critical')
   assert.equal(view.rows[1].reset, null)
   const noResetEl = QuotaBarRow({ row: view.rows[1] })
   assert.equal(noResetEl.children[2], null)
+
+  // Stale badge appears in header
+  const pos = { left: 16, top: 400, width: 304, transform: 'translateY(-100%)', maxHeight: 360 }
+  const stalePanel = QuotaPanel({ view, t: tZh, panelRef: { current: null }, pos })
+  assert.equal(stalePanel.children[0].children[1].props['data-quota-stale'], 'true')
+  assert.equal(stalePanel.children[0].children[1].children[0], '缓存数据')
+
+  // Empty states: loading, auth, unavailable
+  const loadingView = quotaPresentation(undefined, tZh, now, 'zh-CN')
+  assert.equal(loadingView.emptyState, 'loading')
+  const loadingEmpty = QuotaEmptyState({ view: loadingView, t: tZh })
+  assert.equal(loadingEmpty.props['data-empty-state'], 'loading')
+  assert.equal(loadingEmpty.children[0].children[0], '正在读取 Agy 额度…')
+  assert.equal(loadingEmpty.children[1], null)
+
+  const authView = quotaPresentation({ status: 'unavailable', reason: 'auth' }, tEn, now, 'en')
+  assert.equal(authView.emptyState, 'auth')
+  const authEmpty = QuotaEmptyState({ view: authView, t: tEn })
+  assert.equal(authEmpty.props['data-empty-state'], 'auth')
+  assert.equal(authEmpty.children[0].children[0], 'Sign in to agy in a terminal')
+  assert.equal(authEmpty.children[1].children[0], 'Run agy login in a terminal, then refresh.')
+
+  const unavailView = quotaPresentation({ status: 'unavailable' }, tZh, now, 'zh-CN')
+  assert.equal(unavailView.emptyState, 'unavailable')
+  const unavailEmpty = QuotaEmptyState({ view: unavailView, t: tZh })
+  assert.equal(unavailEmpty.props['data-empty-state'], 'unavailable')
+  assert.equal(unavailEmpty.children[0].children[0], 'Agy 额度暂不可用')
+  assert.equal(unavailEmpty.children[1].children[0], '请检查 Agy CLI 是否已安装并登录。')
 })

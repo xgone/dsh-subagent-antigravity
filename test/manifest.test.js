@@ -50,8 +50,8 @@ test('Agy quota status registers as an additive composer dock entry', () => {
   assert.match(clientSource, /'aria-haspopup': 'dialog'/u)
   assert.match(clientSource, /background: open \? 'var\(--dsw-alias-interactive-bg-hover\)' : 'transparent'/u)
   assert.match(clientSource, /role: 'dialog'/u)
-  // Narrow panel, localized window names, next reset, and host-matched secondary font scale.
-  assert.match(clientSource, /Math\.min\(240, Math\.max\(200, window\.innerWidth - 24\)\)/u)
+  // Popover width clamp, localized window names, next reset, and host-matched secondary font scale.
+  assert.match(clientSource, /Math\.min\(304, Math\.max\(200, window\.innerWidth - 24\)\)/u)
   assert.match(clientSource, /quotaWindowLabel\(bucket, t\)/u)
   assert.match(clientSource, /quotaNextReset/u)
   assert.match(clientSource, /--dsh-content-font-size-secondary/u)

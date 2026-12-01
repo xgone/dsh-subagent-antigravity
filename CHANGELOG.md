@@ -2,7 +2,7 @@
 
 用户指南见 [README](README.md)；实现细节见 [docs/implementation.md](docs/implementation.md)；已实测的内容见 [docs/verification.md](docs/verification.md)。版本号遵循语义化版本，每条只记录对使用者可见的变化。
 
-## 未发布
+## 0.2.4 (2026-12-01)
 
 - 额度面板按窗口分区重新设计（宽度 304px，固定顶栏/底栏 + 中间滚动区）：
   - **窗口强区分**：`5 小时窗口` 用内嵌浅卡 + 品牌色实心圆点；`周/月/自定义` 用开放区 + 中性几何标；

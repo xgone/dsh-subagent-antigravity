@@ -2,6 +2,10 @@
 
 用户指南见 [README](README.md)；实现细节见 [docs/implementation.md](docs/implementation.md)；已实测的内容见 [docs/verification.md](docs/verification.md)。版本号遵循语义化版本，每条只记录对使用者可见的变化。
 
+## 0.2.6 (2026-12-02)
+
+- **隐藏子会话内部路由 `Antigravity CLI` 于普通模型选择器**：此前 `agy-stream/native` 被适配器的 `listModels()` 广告，意外出现在 DSH 的会话模型列表中。现在它仍供 `subagent_antigravity` 子会话内部使用，但不再作为用户可选的 DSH 模型显示。
+
 ## 0.2.5 (2026-12-02)
 
 - **额度来源切换（默认 Gemini）**：账号同时存在 Gemini 与 Claude（及可选「其它」）多套额度时，面板顶栏下方提供分段切换控件；选择写入浏览器 `localStorage`（`xgone.dsh-subagent-antigravity.quota-provider`），跨刷新/会话/Host 重启保持；切换后同时更新面板、桌面/窄屏 pill 文案与低额告警；仅剩单套或所选族缺失时自动回退到现存族且不覆盖已保存偏好；单套账号时切换条自动隐藏。

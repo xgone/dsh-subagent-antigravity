@@ -42,13 +42,17 @@ function userMessage(text, id = 'user-1') {
   return { id, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text }] }
 }
 
-test('child route advertises the CLI provider and one native model', async () => {
+test('child route is resolvable internally but is hidden from the global DSH model catalog', async () => {
   const adapter = new AntigravityStreamLlmAdapter({}, {})
   assert.deepEqual(adapter.providerInfo(STREAM_PROVIDER), { id: STREAM_PROVIDER, name: 'Antigravity CLI' })
-  const models = await adapter.listModels(STREAM_PROVIDER)
-  assert.equal(models.length, 1)
-  assert.equal(models[0].id, STREAM_MODEL)
-  assert.deepEqual(models[0].inputModalities, ['text'])
+  // The DSH child route pins its exact provider/model via agentRouteDefaults.
+  // Returning an empty catalog keeps the internal route out of user selectors.
+  assert.deepEqual(await adapter.listModels(STREAM_PROVIDER), [])
+  assert.deepEqual(await adapter.resolveModel(STREAM_PROVIDER, STREAM_MODEL), {
+    provider: STREAM_PROVIDER,
+    id: STREAM_MODEL,
+    name: STREAM_MODEL,
+  })
 })
 
 test('assistant text and one native tool step become child-session stream blocks', async () => {

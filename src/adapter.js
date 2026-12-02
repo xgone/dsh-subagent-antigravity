@@ -118,14 +118,16 @@ export class AntigravityStreamLlmAdapter extends LlmAdapter {
     return { id: provider, name: 'Antigravity CLI' }
   }
 
-  /** @param {string} provider */
-  listModels(provider) {
-    return Promise.resolve([{
-      provider,
-      id: STREAM_MODEL,
-      name: 'Antigravity native settings',
-      inputModalities: ['text'],
-    }])
+  /**
+   * The route is internal to child Agents created by this subagent provider.
+   * Do not advertise it in the global DSH model picker: the CLI owns its native
+   * model selection and this route is not a user-selectable DSH model.
+   * Core routing accepts exact unlisted IDs; `agentRouteDefaults` pins children
+   * to `agy-stream`/`native` and preflight resolves that route directly.
+   * @param {string} _provider
+   */
+  listModels(_provider) {
+    return Promise.resolve([])
   }
 
   /**

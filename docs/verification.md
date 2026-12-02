@@ -225,9 +225,18 @@ dangerously-skip-permissions`), served on its own port, driven through the Web U
   left and the exact time on the right, a fixed header (with a stale badge) and
   footer (`更新于 2分钟前 · 11:29`) around a scrolling body. Width 304 px.
 - Verified by rendering the reported snapshot (Gemini week 42% / 5h 100%, Claude
-  week 66% / 5h 33%, now 2026-12-01 11:31) through the client model: sections
-  `5 小时窗口` (badge 偏紧, rows 33% warn / 100% full) then `周窗口`
-  (42% warn / 66% normal); footer `更新于 11:29（2分钟前）`. `npm test` 90 passed.
+  week 66% / 5h 33%, now 2026-12-01 11:31) through the client model with the
+  provider switcher (default `gemini`, switchable to `claude`, persisted in
+  `localStorage` under `xgone.dsh-subagent-antigravity.quota-provider`):
+  - Default `gemini`: desktop pill `Agy 额度 周 42% · 5 小时 100%`, narrow pill
+    `Agy·42%`; `5 小时窗口` (`Gemini Models` 100% full, muted) then `周窗口`
+    (badge `偏紧`, `Gemini Models` 42% warn).
+  - Switched `claude`: desktop pill `Agy 额度 5 小时 33% · 周 66%`, narrow pill
+    `Agy·33%`; `5 小时窗口` (badge `偏紧`, `Claude and GPT models` 33% warn) then
+    `周窗口` (`Claude and GPT models` 66% normal).
+  - Single-provider fallback, invalid/throwing storage fallback, third `other`
+    group preservation, and per-provider `low` alert isolation are covered in
+    `test/client-quota.test.js`.
 - Visual layout still needs a human check in the real Web UI (the automated
   browser connection was unavailable during this verification).
 

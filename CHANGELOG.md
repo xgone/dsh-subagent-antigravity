@@ -2,6 +2,10 @@
 
 用户指南见 [README](README.md)；实现细节见 [docs/implementation.md](docs/implementation.md)；已实测的内容见 [docs/verification.md](docs/verification.md)。版本号遵循语义化版本，每条只记录对使用者可见的变化。
 
+## 0.2.5 (2026-12-02)
+
+- **额度来源切换（默认 Gemini）**：账号同时存在 Gemini 与 Claude（及可选「其它」）多套额度时，面板顶栏下方提供分段切换控件；选择写入浏览器 `localStorage`（`xgone.dsh-subagent-antigravity.quota-provider`），跨刷新/会话/Host 重启保持；切换后同时更新面板、桌面/窄屏 pill 文案与低额告警；仅剩单套或所选族缺失时自动回退到现存族且不覆盖已保存偏好；单套账号时切换条自动隐藏。
+
 ## 0.2.4 (2026-12-01)
 
 - 额度面板按窗口分区重新设计（宽度 304px，固定顶栏/底栏 + 中间滚动区）：

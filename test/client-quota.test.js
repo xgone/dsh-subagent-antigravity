@@ -238,8 +238,16 @@ test('quotaWindowSortKey, quotaRowsView, and quotaSectionsView group windows (5h
   )
 })
 
-test('quotaPresentation, QuotaSection, QuotaBarRow, and QuotaPanel render grouped hierarchy, muted full rows, and preserve compact/mobile pill text', async () => {
-  const { dictionaries, quotaPresentation, quotaUpdatedLine, QuotaBarRow, QuotaSection, QuotaPanel } = await helpersPromise
+test('quotaPresentation defaults to Gemini, switches to Claude, renders grouped hierarchy/switcher, and updates compact/mobile pill text', async () => {
+  const {
+    dictionaries,
+    quotaPresentation,
+    quotaUpdatedLine,
+    QuotaBarRow,
+    QuotaSection,
+    QuotaProviderSwitch,
+    QuotaPanel,
+  } = await helpersPromise
   const tZh = makeTranslator(dictionaries, 'zh')
   const tEn = makeTranslator(dictionaries, 'en')
   const now = new Date(2026, 11, 1, 11, 31, 0).getTime()
@@ -265,32 +273,75 @@ test('quotaPresentation, QuotaSection, QuotaBarRow, and QuotaPanel render groupe
     ],
   }
 
-  const zhView = quotaPresentation(snapshot, tZh, now, 'zh-CN')
-  assert.equal(zhView.mobileText, 'Agy·33%')
-  assert.equal(zhView.text, 'Agy 额度 5 小时 33% · 周 42%')
-  assert.deepEqual(zhView.nextReset, {
+  // Default selection is Gemini
+  const zhGemini = quotaPresentation(snapshot, tZh, now, 'zh-CN')
+  assert.equal(zhGemini.provider, 'gemini')
+  assert.equal(zhGemini.preferredProvider, 'gemini')
+  assert.deepEqual(zhGemini.availableProviders, ['gemini', 'claude'])
+  assert.equal(zhGemini.providerFallback, false)
+  assert.equal(zhGemini.mobileText, 'Agy·42%')
+  assert.equal(zhGemini.text, 'Agy 额度 周 42% · 5 小时 100%')
+  assert.equal(zhGemini.low, false)
+  assert.deepEqual(zhGemini.rows.map(r => `${r.group}|${r.windowKey}|${r.percent}|${r.emphasis}`), [
+    'Gemini Models|five_hours|100|full',
+    'Gemini Models|week|42|warn',
+  ])
+  assert.deepEqual(zhGemini.nextReset, {
+    at: new Date(2026, 11, 1, 16, 31, 0).toISOString(),
+    windowKey: 'five_hours',
+    windowLabel: '5 小时窗口',
+    absolute: '今天 16:31',
+    relative: '5小时后',
+  })
+  assert.equal(zhGemini.updatedText, '更新于 11:29（2分钟前）')
+  assert.deepEqual(zhGemini.updated, {
+    relativeText: '更新于 2分钟前',
+    clockText: '11:29',
+    fullText: '更新于 11:29（2分钟前）',
+    relative: '2分钟前',
+  })
+  assert.equal(zhGemini.sections[0].badge, null)
+  assert.equal(zhGemini.sections[1].badge, 'tight')
+  assert.equal(zhGemini.sections[1].badgeText, '偏紧')
+
+  const enGemini = quotaPresentation(snapshot, tEn, now, 'en')
+  assert.equal(enGemini.provider, 'gemini')
+  assert.equal(enGemini.text, 'Agy quota week 42% · 5h 100%')
+  assert.equal(enGemini.mobileText, 'Agy·42%')
+  assert.equal(enGemini.nextReset.windowLabel, '5h window')
+  assert.equal(enGemini.updatedText, 'Updated 11:29 (2 minutes ago)')
+  assert.equal(enGemini.updated.relativeText, 'Updated 2 minutes ago')
+  assert.equal(enGemini.updated.clockText, '11:29')
+  assert.equal(enGemini.sections[0].badgeText, null)
+  assert.equal(enGemini.sections[1].badgeText, 'Tight')
+
+  // Switching to Claude updates rows, sections, nextReset, and desktop/mobile pill text
+  const zhClaude = quotaPresentation(snapshot, tZh, now, 'zh-CN', 'claude')
+  assert.equal(zhClaude.provider, 'claude')
+  assert.equal(zhClaude.preferredProvider, 'claude')
+  assert.deepEqual(zhClaude.availableProviders, ['gemini', 'claude'])
+  assert.equal(zhClaude.providerFallback, false)
+  assert.equal(zhClaude.mobileText, 'Agy·33%')
+  assert.equal(zhClaude.text, 'Agy 额度 5 小时 33% · 周 66%')
+  assert.deepEqual(zhClaude.rows.map(r => `${r.group}|${r.windowKey}|${r.percent}|${r.emphasis}`), [
+    'Claude and GPT models|five_hours|33|warn',
+    'Claude and GPT models|week|66|normal',
+  ])
+  assert.deepEqual(zhClaude.nextReset, {
     at: new Date(2026, 11, 1, 13, 36, 0).toISOString(),
     windowKey: 'five_hours',
     windowLabel: '5 小时窗口',
     absolute: '今天 13:36',
     relative: '2小时后',
   })
-  assert.equal(zhView.updatedText, '更新于 11:29（2分钟前）')
-  assert.deepEqual(zhView.updated, {
-    relativeText: '更新于 2分钟前',
-    clockText: '11:29',
-    fullText: '更新于 11:29（2分钟前）',
-    relative: '2分钟前',
-  })
+  assert.equal(zhClaude.sections[0].badgeText, '偏紧')
+  assert.equal(zhClaude.sections[1].badgeText, null)
 
-  const enView = quotaPresentation(snapshot, tEn, now, 'en')
-  assert.equal(enView.mobileText, 'Agy·33%')
-  assert.equal(enView.nextReset.windowLabel, '5h window')
-  assert.equal(enView.updatedText, 'Updated 11:29 (2 minutes ago)')
-  assert.equal(enView.updated.relativeText, 'Updated 2 minutes ago')
-  assert.equal(enView.updated.clockText, '11:29')
-  assert.equal(enView.sections[0].badgeText, 'Tight')
-  assert.equal(enView.sections[1].badgeText, null)
+  const enClaude = quotaPresentation(snapshot, tEn, now, 'en', 'claude')
+  assert.equal(enClaude.text, 'Agy quota 5h 33% · week 66%')
+  assert.equal(enClaude.mobileText, 'Agy·33%')
+  assert.equal(enClaude.sections[0].badgeText, 'Tight')
+  assert.equal(enClaude.sections[1].badgeText, null)
 
   // Cross-day fetchedAt includes month/day; future skew clamps to now
   const yesterday = new Date(2026, 10, 30, 23, 45, 0).toISOString()
@@ -299,7 +350,7 @@ test('quotaPresentation, QuotaSection, QuotaBarRow, and QuotaPanel render groupe
   assert.equal(quotaUpdatedLine(skewedFuture, now, tZh, 'zh-CN'), '更新于 11:31（现在）')
 
   // Active warn row (33%) stands out with warn color, thicker bar, and two-part scannable reset line
-  const warnRowEl = QuotaBarRow({ row: zhView.rows[0] })
+  const warnRowEl = QuotaBarRow({ row: zhClaude.rows[0] })
   assert.equal(warnRowEl.props['data-emphasis'], 'warn')
   assert.equal(warnRowEl.children[0].children[0].children[0], 'Claude and GPT models')
   assert.equal(warnRowEl.children[0].children[1].children[0], '33%')
@@ -311,7 +362,7 @@ test('quotaPresentation, QuotaSection, QuotaBarRow, and QuotaPanel render groupe
   assert.equal(warnRowEl.children[2].children[1].children[0], '今天 13:36')
 
   // Full row (100%) recedes visually without altering the exact 100% reading
-  const fullRowEl = QuotaBarRow({ row: zhView.rows[1] })
+  const fullRowEl = QuotaBarRow({ row: zhGemini.rows[0] })
   assert.equal(fullRowEl.props['data-emphasis'], 'full')
   assert.equal(fullRowEl.children[0].children[0].children[0], 'Gemini Models')
   assert.equal(fullRowEl.children[0].children[0].props.style.color, 'var(--dsw-alias-label-secondary)')
@@ -326,7 +377,7 @@ test('quotaPresentation, QuotaSection, QuotaBarRow, and QuotaPanel render groupe
   assert.equal(fullRowEl.children[2].children[1].children[0], '今天 16:31')
 
   // Short-window section uses inset card framing; weekly section stays open and visually distinct
-  const shortSectionEl = QuotaSection({ section: zhView.sections[0] })
+  const shortSectionEl = QuotaSection({ section: zhClaude.sections[0] })
   assert.equal(shortSectionEl.props['data-window'], 'five_hours')
   assert.equal(shortSectionEl.props['data-window-tier'], 'short')
   assert.equal(shortSectionEl.props['data-tightest'], 'true')
@@ -334,24 +385,250 @@ test('quotaPresentation, QuotaSection, QuotaBarRow, and QuotaPanel render groupe
   assert.equal(shortSectionEl.children[0].children[1].props['data-section-badge'], 'tight')
   assert.equal(shortSectionEl.children[0].children[1].children[0], '偏紧')
 
-  const weekSectionEl = QuotaSection({ section: zhView.sections[1] })
+  const weekSectionEl = QuotaSection({ section: zhClaude.sections[1] })
   assert.equal(weekSectionEl.props['data-window'], 'week')
   assert.equal(weekSectionEl.props['data-window-tier'], 'long')
   assert.equal(weekSectionEl.props['data-tightest'], undefined)
   assert.equal(weekSectionEl.props.style.background, undefined)
   assert.equal(weekSectionEl.children[0].children[1], null)
 
-  // QuotaPanel wraps header, scrollable section body, and footer
+  // QuotaProviderSwitch renders equal-width segmented options and dispatches selection
+  const selected = []
+  const switchEl = QuotaProviderSwitch({
+    providers: zhGemini.availableProviders,
+    activeProvider: zhGemini.provider,
+    onSelect: next => { selected.push(next) },
+    t: tZh,
+  })
+  const groupEl = switchEl.children[0]
+  assert.equal(groupEl.props.role, 'group')
+  assert.equal(groupEl.props['aria-label'], '额度来源')
+  assert.equal(groupEl.props['data-quota-provider-switch'], 'true')
+  assert.equal(groupEl.children.length, 2)
+  assert.equal(groupEl.children[0].props['data-provider'], 'gemini')
+  assert.equal(groupEl.children[0].props['aria-pressed'], true)
+  assert.equal(groupEl.children[0].children[0], 'Gemini')
+  assert.equal(groupEl.children[1].props['data-provider'], 'claude')
+  assert.equal(groupEl.children[1].props['aria-pressed'], false)
+  assert.equal(groupEl.children[1].children[0], 'Claude')
+  groupEl.children[1].props.onClick()
+  assert.deepEqual(selected, ['claude'])
+
+  // Single-provider accounts omit the switcher
+  assert.equal(QuotaProviderSwitch({ providers: ['gemini'], activeProvider: 'gemini', t: tZh }), null)
+
+  // QuotaPanel wraps fixed header, fixed provider switcher, scrollable section body, and footer
   const pos = { left: 16, top: 400, width: 304, transform: 'translateY(-100%)', maxHeight: 360 }
-  const panelEl = QuotaPanel({ view: zhView, t: tZh, panelRef: { current: null }, pos })
+  const panelEl = QuotaPanel({ view: zhGemini, t: tZh, panelRef: { current: null }, pos })
   assert.equal(panelEl.props.role, 'dialog')
+  assert.equal(panelEl.props['data-quota-provider'], 'gemini')
   assert.equal(panelEl.props.style.width, '304px')
   assert.equal(panelEl.props.style.overflow, 'hidden')
-  assert.equal(panelEl.children[1].props.style.overflowY, 'auto')
-  assert.equal(panelEl.children[1].children.length, 2)
-  assert.equal(panelEl.children[2].props['data-quota-footer'], 'true')
-  assert.equal(panelEl.children[2].children[0].children[0], '更新于 2分钟前')
-  assert.equal(panelEl.children[2].children[1].children[0], '11:29')
+  assert.equal(panelEl.children[0].props['data-quota-header'], 'true')
+  assert.equal(panelEl.children[1].type, QuotaProviderSwitch)
+  assert.equal(panelEl.children[1].props.activeProvider, 'gemini')
+  assert.equal(panelEl.children[2].props['data-quota-body'], 'true')
+  assert.equal(panelEl.children[2].props.style.overflowY, 'auto')
+  assert.equal(panelEl.children[2].children.length, 2)
+  assert.equal(panelEl.children[3].props['data-quota-footer'], 'true')
+  assert.equal(panelEl.children[3].children[0].children[0], '更新于 2分钟前')
+  assert.equal(panelEl.children[3].children[1].children[0], '11:29')
+})
+
+test('provider classification, filtering, fallback without overwriting storage, third-family preservation, and low-alert isolation', async () => {
+  const {
+    dictionaries,
+    QUOTA_PROVIDER_STORAGE_KEY,
+    DEFAULT_QUOTA_PROVIDER,
+    quotaGroupProvider,
+    readQuotaProvider,
+    writeQuotaProvider,
+    filterQuotaSnapshot,
+    quotaPresentation,
+    QuotaProviderSwitch,
+    QuotaPanel,
+  } = await helpersPromise
+  const tZh = makeTranslator(dictionaries, 'zh')
+  const tEn = makeTranslator(dictionaries, 'en')
+  const now = new Date(2026, 11, 1, 11, 31, 0).getTime()
+
+  // Group family classification
+  assert.equal(quotaGroupProvider({ name: 'Gemini Models' }), 'gemini')
+  assert.equal(quotaGroupProvider('gemini-2.5-pro'), 'gemini')
+  assert.equal(quotaGroupProvider({ name: 'Claude and GPT models' }), 'claude')
+  assert.equal(quotaGroupProvider('Claude Models'), 'claude')
+  assert.equal(quotaGroupProvider('GPT-4o / Codex'), 'claude')
+  assert.equal(quotaGroupProvider({ name: 'Experimental Pool' }), 'other')
+  assert.equal(quotaGroupProvider({ name: '' }), 'other')
+  assert.equal(quotaGroupProvider(null), 'other')
+
+  // Storage persistence, invalid value fallback, and exception resilience
+  const backing = new Map()
+  const memStorage = {
+    getItem: key => (backing.has(key) ? backing.get(key) : null),
+    setItem: (key, value) => { backing.set(key, String(value)) },
+  }
+  assert.equal(DEFAULT_QUOTA_PROVIDER, 'gemini')
+  assert.equal(QUOTA_PROVIDER_STORAGE_KEY, 'xgone.dsh-subagent-antigravity.quota-provider')
+  assert.equal(readQuotaProvider(memStorage), 'gemini')
+
+  assert.equal(writeQuotaProvider('claude', memStorage), 'claude')
+  assert.equal(backing.get(QUOTA_PROVIDER_STORAGE_KEY), 'claude')
+  assert.equal(readQuotaProvider(memStorage), 'claude')
+
+  // Invalid stored value falls back to default gemini
+  backing.set(QUOTA_PROVIDER_STORAGE_KEY, 'unknown-vendor')
+  assert.equal(readQuotaProvider(memStorage), 'gemini')
+  backing.set(QUOTA_PROVIDER_STORAGE_KEY, '')
+  assert.equal(readQuotaProvider(memStorage), 'gemini')
+
+  // Invalid write normalizes to default gemini
+  assert.equal(writeQuotaProvider('bogus', memStorage), 'gemini')
+  assert.equal(backing.get(QUOTA_PROVIDER_STORAGE_KEY), 'gemini')
+
+  // Throwing storage and absent global window never crash reads or writes
+  const throwingStorage = {
+    getItem() { throw new Error('SecurityError') },
+    setItem() { throw new Error('QuotaExceededError') },
+  }
+  assert.equal(readQuotaProvider(throwingStorage), 'gemini')
+  assert.equal(writeQuotaProvider('claude', throwingStorage), 'claude')
+  assert.equal(readQuotaProvider(null), 'gemini')
+  assert.equal(writeQuotaProvider('claude', null), 'claude')
+  assert.equal(readQuotaProvider(), 'gemini')
+  assert.equal(writeQuotaProvider('claude'), 'claude')
+
+  // Single-provider fallback does NOT overwrite user's persisted preference (Claude -> Gemini, Gemini -> Claude, Gemini -> Other)
+  writeQuotaProvider('claude', memStorage)
+  const geminiOnly = {
+    status: 'ready',
+    fetchedAt: new Date(2026, 11, 1, 11, 29, 0).toISOString(),
+    groups: [
+      {
+        name: 'Gemini Models',
+        buckets: [
+          { name: 'Five Hour Limit', window: '5h', remainingFraction: 0.75, resetTime: new Date(2026, 11, 1, 16, 31, 0).toISOString() },
+        ],
+      },
+      // Empty / invalid group should not count as an available provider
+      {
+        name: 'Claude and GPT models',
+        buckets: [],
+      },
+    ],
+  }
+  const fallbackFiltered = filterQuotaSnapshot(geminiOnly, readQuotaProvider(memStorage))
+  assert.equal(fallbackFiltered.preferredProvider, 'claude')
+  assert.equal(fallbackFiltered.activeProvider, 'gemini')
+  assert.deepEqual(fallbackFiltered.availableProviders, ['gemini'])
+  assert.equal(fallbackFiltered.fallback, true)
+  assert.equal(readQuotaProvider(memStorage), 'claude')
+
+  const claudeOnly = {
+    status: 'ready',
+    fetchedAt: new Date(2026, 11, 1, 11, 29, 0).toISOString(),
+    groups: [
+      {
+        name: 'Claude and GPT models',
+        buckets: [
+          { name: 'Five Hour Limit', window: '5h', remainingFraction: 0.5, resetTime: new Date(2026, 11, 1, 13, 36, 0).toISOString() },
+        ],
+      },
+    ],
+  }
+  const claudeOnlyView = quotaPresentation(claudeOnly, tEn, now, 'en', 'gemini')
+  assert.equal(claudeOnlyView.provider, 'claude')
+  assert.equal(claudeOnlyView.preferredProvider, 'gemini')
+  assert.equal(claudeOnlyView.providerFallback, true)
+  assert.equal(claudeOnlyView.text, 'Agy quota 5h 50%')
+  assert.equal(claudeOnlyView.mobileText, 'Agy·50%')
+
+  const otherOnly = {
+    status: 'ready',
+    fetchedAt: new Date(2026, 11, 1, 11, 29, 0).toISOString(),
+    groups: [
+      {
+        name: 'Custom Pool',
+        buckets: [
+          { name: 'Weekly Limit', window: 'week', remainingFraction: 0.6, resetTime: new Date(2026, 11, 5, 10, 0, 0).toISOString() },
+        ],
+      },
+    ],
+  }
+  const otherOnlyView = quotaPresentation(otherOnly, tZh, now, 'zh-CN', 'gemini')
+  assert.equal(otherOnlyView.provider, 'other')
+  assert.equal(otherOnlyView.providerFallback, true)
+  assert.equal(otherOnlyView.rows[0].group, 'Custom Pool')
+  assert.equal(otherOnlyView.mobileText, 'Agy·60%')
+
+  const fallbackView = quotaPresentation(geminiOnly, tZh, now, 'zh-CN', readQuotaProvider(memStorage))
+  assert.equal(fallbackView.provider, 'gemini')
+  assert.equal(fallbackView.preferredProvider, 'claude')
+  assert.equal(fallbackView.providerFallback, true)
+  assert.equal(fallbackView.text, 'Agy 额度 5 小时 75%')
+  assert.equal(fallbackView.mobileText, 'Agy·75%')
+  assert.equal(fallbackView.rows.length, 1)
+  assert.equal(readQuotaProvider(memStorage), 'claude')
+
+  // Single-provider panel hides the switcher
+  const pos = { left: 16, top: 400, width: 304, transform: 'translateY(-100%)', maxHeight: 360 }
+  const singlePanel = QuotaPanel({ view: fallbackView, t: tZh, panelRef: { current: null }, pos })
+  assert.equal(singlePanel.children[1], null)
+
+  // Three-provider snapshot keeps 'other' selectable (never drops data) and isolates `low` alert per family
+  const threeFamilySnapshot = {
+    status: 'ready',
+    fetchedAt: new Date(2026, 11, 1, 11, 29, 0).toISOString(),
+    groups: [
+      {
+        name: 'Gemini Models',
+        buckets: [
+          { name: 'Five Hour Limit', window: '5h', remainingFraction: 0.9, resetTime: new Date(2026, 11, 1, 16, 31, 0).toISOString() },
+        ],
+      },
+      {
+        name: 'Claude and GPT models',
+        buckets: [
+          { name: 'Five Hour Limit', window: '5h', remainingFraction: 0.08, resetTime: new Date(2026, 11, 1, 13, 36, 0).toISOString() },
+        ],
+      },
+      {
+        name: 'Experimental Models',
+        buckets: [
+          { name: 'Weekly Limit', window: 'week', remainingFraction: 0.55, resetTime: new Date(2026, 11, 5, 10, 0, 0).toISOString() },
+        ],
+      },
+    ],
+  }
+
+  const geminiView = quotaPresentation(threeFamilySnapshot, tZh, now, 'zh-CN', 'gemini')
+  assert.deepEqual(geminiView.availableProviders, ['gemini', 'claude', 'other'])
+  assert.equal(geminiView.low, false)
+  assert.equal(geminiView.mobileText, 'Agy·90%')
+
+  const claudeView = quotaPresentation(threeFamilySnapshot, tZh, now, 'zh-CN', 'claude')
+  assert.equal(claudeView.low, true)
+  assert.equal(claudeView.mobileText, 'Agy·8%')
+
+  const otherView = quotaPresentation(threeFamilySnapshot, tEn, now, 'en', 'other')
+  assert.equal(otherView.provider, 'other')
+  assert.equal(otherView.low, false)
+  assert.equal(otherView.text, 'Agy quota week 55%')
+  assert.equal(otherView.mobileText, 'Agy·55%')
+  assert.equal(otherView.rows[0].group, 'Experimental Models')
+
+  const zhThreeSwitch = QuotaProviderSwitch({
+    providers: geminiView.availableProviders,
+    activeProvider: 'other',
+    t: tZh,
+  })
+  assert.deepEqual(zhThreeSwitch.children[0].children.map(btn => btn.children[0]), ['Gemini', 'Claude', '其它'])
+  const enThreeSwitch = QuotaProviderSwitch({
+    providers: otherView.availableProviders,
+    activeProvider: 'other',
+    t: tEn,
+  })
+  assert.deepEqual(enThreeSwitch.children[0].children.map(btn => btn.children[0]), ['Gemini', 'Claude', 'Other'])
 })
 
 test('edge cases: global window restored, all-expired nextReset is null, 99.6% is not muted, missing resetTime omitted, and empty/stale states render cleanly', async () => {

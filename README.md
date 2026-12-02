@@ -23,7 +23,7 @@ Antigravity keeps its own login and settings. This plugin never stores credentia
 
 ## Agy account quota
 
-While a DSH conversation is open, the composer footer shows a compact Agy quota reading — the tightest remaining window, e.g. `Agy·99%`. Click or tap it for the per-window bars, next reset and last refresh. The reading comes from the local CLI's own `/usage` command (no Google API is called by this plugin), is cached, and switching conversations never re-queries it.
+While a DSH conversation is open, the composer footer shows a compact Agy quota reading — the tightest remaining window, e.g. `Agy·99%`. Click or tap it for the per-window bars, next reset and last refresh, and switch between Gemini (default) and Claude quota pools when the account carries both (your choice is remembered locally). The reading comes from the local CLI's own `/usage` command (no Google API is called by this plugin), is cached, and switching conversations never re-queries it.
 
 ## How it works, and account risk
 

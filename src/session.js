@@ -17,6 +17,7 @@
  */
 
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
+import { assertUsableCwd } from '@deepseek-ai/dsh-subagent'
 import {
   DEFAULT_DISPOSE_EOF_GRACE_MS,
   DEFAULT_DISPOSE_GRACE_MS,
@@ -223,6 +224,15 @@ export class StreamJsonChildSession {
    */
   async open(signal) {
     throwIfAborted(signal)
+    // Fail before the process boundary, behind a path-free message: the child
+    // Agent (and the model reading the failure) never sees the raw path.
+    try {
+      this.cwd = assertUsableCwd('subagent-antigravity', 'child cwd', this.cwd)
+    } catch (cause) {
+      throw new Error('Antigravity child session could not start', {
+        cause: cause instanceof Error ? cause : new Error(String(cause)),
+      })
+    }
     const previous = this.sessionDomain.table('sessions').get(this.dshSessionId)
     if (typeof previous?.conversationId === 'string') this.conversationId = previous.conversationId
     if (typeof previous?.lastDshMessageId === 'string') {

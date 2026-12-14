@@ -1,6 +1,6 @@
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { callResultText } from './adapter.js'
-import { PROGRESS_TOOL_NAME, STREAM_PROVIDER, oneLine, parseExitCode, toolPath } from './stream-json.js'
+import { PROGRESS_TOOL_NAME, oneLine, parseExitCode, toolPath } from './stream-json.js'
 
 function parseJson(value) {
   if (typeof value !== 'string' || value.length === 0) return undefined
@@ -109,6 +109,3 @@ export function createAgyProgressTool(adapter) {
     },
   })
 }
-
-/** Register the proxy only in child Agents routed through the CLI adapter. */
-export const agyProgressToolActivation = ({ modelSelection }) => modelSelection?.provider === STREAM_PROVIDER

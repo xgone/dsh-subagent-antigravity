@@ -8,18 +8,20 @@ This page is for maintainers. User-facing setup, configuration and troubleshooti
 
 - `ctx.subagents` — named provider registry; registers `antigravity` as a **continuable** provider;
 - `ctx.llm` — registers the `agy-stream` provider route whose `LlmAdapter` translates CLI events into child-session stream chunks;
-- `ctx.tools` — registers the `agy_progress` proxy tool used to record native tool steps as durable child-session rows;
+- `ctx.tools` — registers the `agy_progress` proxy tool on each child Agent routed through `agy-stream`, so native tool steps become durable child-session rows without offering an internal tool to other Agents;
 - `ctx.subprocess` — managed process range for each `agy` child;
 - `ctx.storageDomain` — durable sidecar mapping a DSH child Session to its native `agy` conversation;
 - `@deepseek-ai/dsh-tool-subagent` — model-facing scheduling, bound to `subagent_antigravity`;
 
 The bundle inserts two Host rows: `subagent-antigravity` (provider) and `tool-subagent-antigravity` (tool binding). The tool row pins the child Agent route with `agentOptions: { provider: agy-stream, model: native }`.
 
+The manifest declares `engines.dsh` (`^0.2.2-rc.1 || ^0.3.0-rc.1`), which is what DSH checks instead of the peer ranges: the provider contract changed in 0.3.0 (`continuable` replaces `prepareContinuable()`), and this source targets the 0.3.0 shape.
+
 No ACP server is involved and no `@agentclientprotocol/sdk` dependency is needed.
 
 ## Two halves
 
-1. **Provider (`src/index.js`)** — implements `prepareContinuable()` only. Its presence selects *local* activation: DSH reserves the child Session, creates the child Agent, owns prompt delivery, continuation, cold resume and disposal. The provider contributes no prompt and no agent loop; it only validates the child cwd.
+1. **Provider (`src/index.js`)** — declares `continuable = true` and `inheritsParentContext = false`, and contributes nothing else. The declaration selects *local* activation: DSH reserves the child Session, creates the child Agent, inherits no parent history, owns prompt delivery, continuation, cold resume and disposal. The child cwd is validated at the process boundary in `session.open()`, behind a path-free message.
 2. **Transport (`src/session.js` + `src/adapter.js`)** — the child Agent's LLM route. One `agy` process per child Session, resumed by `--conversation` after a disposal.
 
 ## Turn flow

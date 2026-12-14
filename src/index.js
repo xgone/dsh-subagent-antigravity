@@ -13,10 +13,7 @@
 
 import z from '@deepseek-ai/schemastery'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
-import {
-  assertPositiveFinite,
-  assertUsableCwd,
-} from '@deepseek-ai/dsh-subagent'
+import { assertPositiveFinite } from '@deepseek-ai/dsh-subagent'
 import {
   ANTIGRAVITY_PERMISSION_MODES,
   DEFAULT_ANTIGRAVITY_PERMISSION_MODE,
@@ -30,7 +27,7 @@ import { AntigravityStreamLlmAdapter } from './adapter.js'
 import { STREAM_MODEL, STREAM_PROVIDER } from './stream-json.js'
 import { STREAM_SESSION_DOMAIN_SPEC } from './session-domain.js'
 import { QUOTA_DOMAIN_SPEC } from './quota-domain.js'
-import { agyProgressToolActivation, createAgyProgressTool } from './progress-tool.js'
+import { createAgyProgressTool } from './progress-tool.js'
 
 export const name = 'subagent-antigravity'
 export const inject = [
@@ -47,18 +44,6 @@ const DEFAULT_PROVIDER_NAME = 'antigravity'
 const DEFAULT_COMMAND = 'agy'
 const AUTO_DELEGATE_SECTION_NAME = 'subagent-antigravity:auto-delegation'
 const AGY_QUOTA_ROUTE_PATH = '/api/xgone/agy-quota'
-
-/**
- * Startup failures stay behind fixed safe facts: the child Agent never sees a
- * raw path, environment value or protocol payload.
- * @param {unknown} cause
- * @returns {Error}
- */
-function antigravityStartupFailure(cause) {
-  return new Error('Antigravity child session could not start', {
-    cause: cause instanceof Error ? cause : new Error(String(cause)),
-  })
-}
 
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx
@@ -157,29 +142,13 @@ class AntigravityProvider {
       depthLimit: true,
     })
     this.inheritsParentContext = false
+    // A local provider: the subagent manager reserves the child Session,
+    // creates the child Agent, delivers prompts, resumes it cold and disposes
+    // it. The provider only supplies route defaults and its capabilities.
+    this.continuable = true
     this.agentRouteDefaults = Object.freeze({ provider: STREAM_PROVIDER, model: STREAM_MODEL })
     this.ctx = ctx
     this.config = config
-  }
-
-  /**
-   * DSH owns the child Agent and its durable Session; this provider contributes
-   * only a fresh, unseeded child. The child route is pinned to the CLI adapter
-   * registered by this plugin, which keeps one `agy` process per child Session.
-   *
-   * @param {import('@deepseek-ai/dsh-subagent').ContinuableCreateRequest} request
-   * @returns {Promise<import('@deepseek-ai/dsh-subagent').ContinuableCreateSpec>}
-   */
-  async prepareContinuable(request) {
-    if (request.signal.aborted) {
-      throw new Error('subagent-antigravity: request was aborted before child creation')
-    }
-    try {
-      assertUsableCwd('subagent-antigravity', 'child cwd', request.cwd)
-    } catch (error) {
-      throw antigravityStartupFailure(error)
-    }
-    return {}
   }
 }
 
@@ -236,7 +205,43 @@ export async function apply(ctx, config) {
   ctx.effect(() => () => streamSessionDomain.close(), 'subagent-antigravity.stream-session-domain')
   const adapter = new AntigravityStreamLlmAdapter(ctx, resolved, streamSessionDomain)
   ctx.llm.registerAdapter([STREAM_PROVIDER], adapter)
-  ctx.tools.register(createAgyProgressTool(adapter), { when: agyProgressToolActivation })
+  // The proxy row is Agent-scoped: only a child routed through this adapter can
+  // call it, so each such Agent gets its own registration when it is created.
+  // Registering it on the plugin context would offer an internal tool to every
+  // Agent in the profile.
+  const progressTool = createAgyProgressTool(adapter)
+  /** @type {Map<object, () => void>} */
+  const progressTools = new Map()
+  const syncProgressTool = (agent) => {
+    const registered = progressTools.get(agent)
+    const wanted = agent?.options?.provider === STREAM_PROVIDER
+    if (registered !== undefined) {
+      if (wanted) return
+      progressTools.delete(agent)
+      registered()
+      return
+    }
+    if (!wanted) return
+    progressTools.set(agent, agent.ctx.tools.register(progressTool))
+  }
+  const syncEveryProgressTool = () => {
+    for (const agent of ctx.agents.list()) syncProgressTool(agent)
+  }
+  ctx.on('agent/created', ({ agent }) => syncProgressTool(agent))
+  ctx.on('agent/disposed', ({ agent }) => {
+    const dispose = progressTools.get(agent)
+    if (dispose === undefined) return
+    progressTools.delete(agent)
+    // The Agent scope usually released it already; disposing again is a no-op.
+    try { dispose() } catch { /* already released */ }
+  })
+  syncEveryProgressTool()
+  ctx.effect(() => () => {
+    for (const dispose of progressTools.values()) {
+      try { dispose() } catch { /* the Agent scope already released it */ }
+    }
+    progressTools.clear()
+  }, 'subagent-antigravity.progress-tools')
   ctx.effect(() => () => adapter.disposeAll(), 'subagent-antigravity.stream-sessions')
 
   ctx.subagents.registerProvider(new AntigravityProvider(resolved.providerName, ctx, resolved))

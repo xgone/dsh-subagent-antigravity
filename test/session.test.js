@@ -1,9 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { PassThrough, Writable } from 'node:stream'
+import { fileURLToPath } from 'node:url'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { StreamJsonChildSession } from '../src/session.js'
 
+/** A real, enterable directory: `open()` validates the child cwd before spawn. */
+const WORKSPACE = fileURLToPath(new URL('..', import.meta.url))
 const INIT = { event: 'init', conversation_id: 'conv-1', init: { cwd: '/tmp', permission_mode: 'default', tools: [] } }
 
 /**
@@ -101,7 +104,7 @@ function makeSession(options = {}) {
       },
     },
   }
-  const agent = { session: { id: options.sessionId ?? 'child-1', header: { cwd: '/workspace' } }, ctx: { effect: () => () => {} } }
+  const agent = { session: { id: options.sessionId ?? 'child-1', header: { cwd: options.cwd ?? WORKSPACE } }, ctx: { effect: () => () => {} } }
   const config = {
     command: 'agy',
     permissionMode: 'default',
@@ -127,11 +130,23 @@ test('open spawns the stream-json CLI without waiting for a handshake', async ()
     '/fake/agy', '--input-format', 'stream-json', '--output-format', 'stream-json',
     '--disable-slash-commands', '--sandbox',
   ])
-  assert.equal(spawns[0].cwd, '/workspace')
+  assert.equal(spawns[0].cwd, WORKSPACE)
   assert.deepEqual(spawns[0].stdio, { stdin: 'pipe', stdout: 'pipe', stderr: 'inherit' })
   // The CLI reports its conversation id only with the first turn's `init`.
   assert.equal(session.conversationId, undefined)
   await session.dispose()
+})
+
+test('open rejects an unusable child cwd before spawning, without leaking the path', async () => {
+  const missing = '/nonexistent-antigravity-workspace'
+  const { session, spawns } = makeSession({ cwd: missing })
+  await assert.rejects(() => session.open(), (error) => {
+    assert.equal(error.message, 'Antigravity child session could not start')
+    assert.doesNotMatch(error.message, /nonexistent-antigravity-workspace/u)
+    assert.equal(error.cause?.code, 'INVALID_CWD')
+    return true
+  })
+  assert.equal(spawns.length, 0)
 })
 
 test('open rejects a CLI that exits before it accepts a turn', async () => {
@@ -418,7 +433,7 @@ test('cancelled turn resets promptInFlight, resumes with --conversation on a new
       },
     },
   })
-  const agent = { session: { id: 'child-cancel', header: { cwd: '/workspace' } }, ctx: { effect: () => () => {} } }
+  const agent = { session: { id: 'child-cancel', header: { cwd: WORKSPACE } }, ctx: { effect: () => () => {} } }
   const config = {
     command: 'agy',
     permissionMode: 'default',
@@ -506,7 +521,7 @@ test('waitForToolCall rejects on abort and awaits process disposal quiescence', 
       },
     },
   }
-  const agent = { session: { id: 'child-abort', header: { cwd: '/workspace' } }, ctx: { effect: () => () => {} } }
+  const agent = { session: { id: 'child-abort', header: { cwd: WORKSPACE } }, ctx: { effect: () => () => {} } }
   const session = new StreamJsonChildSession(ctx, agent, {
     command: 'agy',
     permissionMode: 'default',

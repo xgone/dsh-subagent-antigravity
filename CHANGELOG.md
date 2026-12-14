@@ -2,6 +2,14 @@
 
 用户指南见 [README](README.md)；实现细节见 [docs/implementation.md](docs/implementation.md)；已实测的内容见 [docs/verification.md](docs/verification.md)。版本号遵循语义化版本，每条只记录对使用者可见的变化。
 
+## 0.3.0 (2026-12-14)
+
+- **支持 DSH 0.3.x**：manifest 新增 `engines.dsh`（`^0.2.2-rc.1 || ^0.3.0-rc.1`），0.3.0 系列不再因 peer 版本范围被整包跳过。
+- 适配 DSH 0.3.0 的两处破坏性变更：
+  - 本地子智能体 provider 改为声明 `continuable = true`（`prepareContinuable()` 已被移除）；
+  - `agy_progress` 进度代理改为按 Agent 注册（`ctx.tools.register(tool, { when })` 的 `when` 选项已被移除），只挂在路由为 `agy-stream` 的子会话上，不再对所有 Agent 可见。
+- 子会话工作目录校验从 provider 移到进程启动前，仍以不泄露路径的固定消息失败。
+
 ## 0.2.6 (2026-12-02)
 
 - **隐藏子会话内部路由 `Antigravity CLI` 于普通模型选择器**：此前 `agy-stream/native` 被适配器的 `listModels()` 广告，意外出现在 DSH 的会话模型列表中。现在它仍供 `subagent_antigravity` 子会话内部使用，但不再作为用户可选的 DSH 模型显示。

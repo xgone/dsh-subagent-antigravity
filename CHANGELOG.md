@@ -2,7 +2,7 @@
 
 用户指南见 [README](README.md)；实现细节见 [docs/implementation.md](docs/implementation.md)；已实测的内容见 [docs/verification.md](docs/verification.md)。版本号遵循语义化版本，每条只记录对使用者可见的变化。
 
-## 未发布
+## 0.3.0 (2026-12-14)
 
 - **支持 DSH 0.3.x**：manifest 新增 `engines.dsh`（`^0.2.2-rc.1 || ^0.3.0-rc.1`），0.3.0 系列不再因 peer 版本范围被整包跳过。
 - 适配 DSH 0.3.0 的两处破坏性变更：

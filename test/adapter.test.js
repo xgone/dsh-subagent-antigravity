@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { PassThrough, Writable } from 'node:stream'
+import { fileURLToPath } from 'node:url'
 import {
   AntigravityStreamLlmAdapter,
   callResultText,
@@ -9,6 +10,9 @@ import {
 } from '../src/adapter.js'
 import { STREAM_MODEL, STREAM_PROVIDER } from '../src/stream-json.js'
 import { createAgyProgressTool } from '../src/progress-tool.js'
+
+/** A real, enterable directory: `open()` validates the child cwd before spawn. */
+const WORKSPACE = fileURLToPath(new URL('..', import.meta.url))
 
 async function collect(stream) {
   const chunks = []
@@ -312,7 +316,7 @@ test('real session + adapter delivers final reply when result arrives before the
       put: async (k, v) => { records.set(k, v) },
     }),
   }
-  const agent = { id: 'child-e2e', session: { id: 'child-e2e', header: { cwd: '/workspace' } }, ctx: { effect: () => () => {} } }
+  const agent = { id: 'child-e2e', session: { id: 'child-e2e', header: { cwd: WORKSPACE } }, ctx: { effect: () => () => {} } }
   const ctx = {
     agents: { get: id => id === agent.id ? agent : undefined },
     subprocess: {
@@ -383,7 +387,7 @@ test('idle CLI process exit after turn 1 triggers automatic respawn with --conve
   const spawns = []
   const children = []
   let turn = 0
-  const agent = { id: 'child-respawn', session: { id: 'child-respawn', header: { cwd: '/workspace' } }, ctx: { effect: () => () => {} } }
+  const agent = { id: 'child-respawn', session: { id: 'child-respawn', header: { cwd: WORKSPACE } }, ctx: { effect: () => () => {} } }
   const ctx = {
     agents: { get: id => id === agent.id ? agent : undefined },
     subprocess: {

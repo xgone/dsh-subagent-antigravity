@@ -7,21 +7,27 @@ function hostContext() {
   const registrations = []
   const projections = []
   const sections = []
+  /** @type {Map<string, Function[]>} */
   const listeners = new Map()
+  const fire = (name, ...args) => {
+    for (const listener of listeners.get(name) ?? []) listener(...args)
+  }
   const disposers = new Map()
   const guards = []
   const adapterRegistrations = []
   const domainSpecs = []
   const toolRegistrations = []
+  const scopedRegistrations = []
   const optionalInjections = []
   const agents = []
   const availableTools = new Set(['subagent', 'subagent_fork', 'subagent_antigravity'])
 
-  const makeAgent = (id, localTools = []) => {
+  const makeAgent = (id, localTools = [], options = {}) => {
     const hiddenTools = new Set()
     const scopedTools = new Set(localTools)
-    return {
+    const agent = {
       id,
+      options,
       hiddenTools,
       scopedTools,
       disposeScope() { hiddenTools.clear() },
@@ -31,15 +37,24 @@ function hostContext() {
             if (deny.some(name => scopedTools.has(name))) throw new Error('scope-local tool cannot be restricted')
             const added = deny.filter(name => !hiddenTools.has(name))
             for (const name of deny) hiddenTools.add(name)
-            listeners.get('tools/change')?.()
+            fire('tools/change')
             return () => {
               for (const name of added) hiddenTools.delete(name)
-              listeners.get('tools/change')?.()
+              fire('tools/change')
+            }
+          },
+          register(tool) {
+            const registered = { agent, tool }
+            scopedRegistrations.push(registered)
+            return () => {
+              const at = scopedRegistrations.indexOf(registered)
+              if (at !== -1) scopedRegistrations.splice(at, 1)
             }
           },
         },
       },
     }
+    return agent
   }
 
   const ctx = {
@@ -108,8 +123,14 @@ function hostContext() {
       },
     },
     on(name, listener) {
-      listeners.set(name, listener)
-      return () => { listeners.delete(name) }
+      const registered = listeners.get(name) ?? []
+      registered.push(listener)
+      listeners.set(name, registered)
+      return () => {
+        const at = registered.indexOf(listener)
+        if (at !== -1) registered.splice(at, 1)
+        if (registered.length === 0 && listeners.get(name) === registered) listeners.delete(name)
+      }
     },
     effect(effect, label) {
       const dispose = effect()
@@ -119,8 +140,8 @@ function hostContext() {
   }
   const guardReason = (agent, name) => guards.map(guard => guard({ agent, name })).find(reason => reason !== undefined)
   return {
-    ctx, registrations, projections, sections, listeners, disposers, guards, agents, optionalInjections,
-    availableTools, adapterRegistrations, domainSpecs, toolRegistrations, makeAgent, guardReason,
+    ctx, registrations, projections, sections, listeners, fire, disposers, guards, agents, optionalInjections,
+    availableTools, adapterRegistrations, domainSpecs, toolRegistrations, scopedRegistrations, makeAgent, guardReason,
   }
 }
 
@@ -153,7 +174,9 @@ test('Config rejects an unknown permission mode', () => {
 })
 
 test('apply registers a continuable provider, the CLI LLM route and the progress proxy', async () => {
-  const { ctx, registrations, projections, disposers, optionalInjections, adapterRegistrations, domainSpecs, toolRegistrations } = hostContext()
+  const { ctx, registrations, projections, disposers, optionalInjections, adapterRegistrations, domainSpecs, toolRegistrations, scopedRegistrations, agents, makeAgent } = hostContext()
+  const child = makeAgent('agy-child', [], { provider: 'agy-stream' })
+  agents.push(child)
   await apply(ctx, new Config({ providerName: 'agy-prod', model: 'gemini-4-neon-high' }))
   assert.equal(registrations.length, 1)
   assert.deepEqual(optionalInjections, [['connection']])
@@ -165,7 +188,8 @@ test('apply registers a continuable provider, the CLI LLM route and the progress
   assert.deepEqual(provider.capabilities, {
     agentOptions: true, agentPreset: true, outputSchema: true, depthLimit: true,
   })
-  assert.equal(typeof provider.prepareContinuable, 'function')
+  assert.equal(provider.continuable, true)
+  assert.equal('prepareContinuable' in provider, false)
   assert.equal('start' in provider, false)
   assert.deepEqual(provider.agentRouteDefaults, { provider: 'agy-stream', model: 'native' })
   assert.equal(provider.config.permissionMode.get(), 'default')
@@ -173,12 +197,49 @@ test('apply registers a continuable provider, the CLI LLM route and the progress
   assert.equal(adapterRegistrations.length, 1)
   assert.deepEqual(adapterRegistrations[0].providers, ['agy-stream'])
   assert.deepEqual(domainSpecs.map(spec => spec.name), ['xgone_antigravity_quota', 'xgone_antigravity_stream_sessions'])
-  assert.equal(toolRegistrations.length, 1)
-  assert.equal(toolRegistrations[0].tool.name, 'agy_progress')
-  assert.equal(toolRegistrations[0].options.when({ modelSelection: { provider: 'agy-stream' } }), true)
-  assert.equal(toolRegistrations[0].options.when({ modelSelection: { provider: 'deepseek' } }), false)
+  // Never a profile-wide row: the recorder is Agent-scoped, so only the child
+  // routed through this adapter receives it.
+  assert.equal(toolRegistrations.length, 0)
+  assert.deepEqual(scopedRegistrations.map(entry => entry.agent.id), ['agy-child'])
+  assert.equal(scopedRegistrations[0].tool.name, 'agy_progress')
   assert.equal(disposers.has('subagent-antigravity.stream-session-domain'), true)
   assert.equal(disposers.has('subagent-antigravity.stream-sessions'), true)
+})
+
+test('the progress proxy follows Agent creation and route changes per Agent', async () => {
+  const { ctx, agents, listeners, fire, makeAgent, scopedRegistrations, disposers } = hostContext()
+  const existing = makeAgent('existing-child', [], { provider: 'agy-stream' })
+  const unrelated = makeAgent('unrelated', [], { provider: 'deepseek' })
+  agents.push(existing, unrelated)
+
+  await apply(ctx, new Config({}))
+  assert.deepEqual(scopedRegistrations.map(entry => entry.agent.id), ['existing-child'])
+
+  const lateChild = makeAgent('late-child', [], { provider: 'agy-stream' })
+  const lateOther = makeAgent('late-other', [], { provider: 'deepseek' })
+  fire('agent/created', { agent: lateChild })
+  fire('agent/created', { agent: lateOther })
+  assert.deepEqual(scopedRegistrations.map(entry => entry.agent.id), ['existing-child', 'late-child'])
+
+  // A route switch off the adapter releases the registration instead of leaving
+  // a recorder that can never resolve a native call.
+  lateChild.options.provider = 'deepseek'
+  fire('agent/created', { agent: lateChild })
+  assert.deepEqual(scopedRegistrations.map(entry => entry.agent.id), ['existing-child'])
+
+  // Re-registering keeps exactly one row per Agent.
+  lateChild.options.provider = 'agy-stream'
+  fire('agent/created', { agent: lateChild })
+  fire('agent/created', { agent: lateChild })
+  assert.deepEqual(scopedRegistrations.map(entry => entry.agent.id), ['existing-child', 'late-child'])
+
+  // The Agent scope owns its registration, so a disposal drops only that Agent.
+  fire('agent/disposed', { agent: lateChild })
+  assert.deepEqual(scopedRegistrations.map(entry => entry.agent.id), ['existing-child'])
+
+  assert.equal(listeners.has('agent/created'), true)
+  disposers.get('subagent-antigravity.progress-tools')()
+  assert.equal(scopedRegistrations.length, 0)
 })
 
 test('quota fetch route is attached only when the optional Connection service is present', async () => {
@@ -209,7 +270,7 @@ test('quota fetch route is attached only when the optional Connection service is
 })
 
 test('autoDelegate hides built-in subagents, preserves Agy, and follows live Config Form changes', async () => {
-  const { ctx, registrations, sections, listeners, disposers, agents, makeAgent, guardReason } = hostContext()
+  const { ctx, registrations, sections, fire, disposers, agents, makeAgent, guardReason } = hostContext()
   const rootAgent = makeAgent('root-agent')
   agents.push(rootAgent)
   let enabled = true
@@ -232,19 +293,19 @@ test('autoDelegate hides built-in subagents, preserves Agy, and follows live Con
 
   const lateAgent = makeAgent('late-agent')
   agents.push(lateAgent)
-  listeners.get('agent/created')({ agent: lateAgent })
+  fire('agent/created', { agent: lateAgent })
   assert.equal(lateAgent.hiddenTools.has('subagent'), true)
   assert.equal(lateAgent.hiddenTools.has('subagent_fork'), true)
 
   enabled = false
-  listeners.get('settings/document-updated')('subagent-antigravity', 1)
+  fire('settings/document-updated', 'subagent-antigravity', 1)
   assert.equal(sections.length, 0)
   assert.equal(rootAgent.hiddenTools.size, 0)
   assert.equal(lateAgent.hiddenTools.size, 0)
   assert.equal(guardReason(rootAgent, 'subagent'), undefined)
 
   enabled = true
-  listeners.get('settings/document-updated')('subagent-antigravity', 2)
+  fire('settings/document-updated', 'subagent-antigravity', 2)
   assert.equal(sections.length, 1)
   assert.equal(rootAgent.hiddenTools.has('subagent'), true)
   assert.equal(lateAgent.hiddenTools.has('subagent'), true)
@@ -257,12 +318,12 @@ test('autoDelegate hides built-in subagents, preserves Agy, and follows live Con
 })
 
 test('autoDelegate guard blocks a same-named scoped DSH tool when it cannot be hidden', async () => {
-  const { ctx, agents, makeAgent, listeners, guardReason, disposers } = hostContext()
+  const { ctx, agents, makeAgent, fire, guardReason, disposers } = hostContext()
   const agent = makeAgent('scoped-agent', ['subagent'])
   agents.push(agent)
   await apply(ctx, new Config({ autoDelegate: true }))
   assert.equal(agent.hiddenTools.has('subagent'), false)
-  listeners.get('agent/created')({ agent })
+  fire('agent/created', { agent })
   assert.match(guardReason(agent, 'subagent'), /subagent_antigravity/)
   assert.match(guardReason(agent, 'subagent_fork'), /subagent_antigravity/)
   disposers.get('subagent-antigravity.auto-delegation')()
@@ -278,13 +339,17 @@ test('autoDelegate false leaves local subagent tools visible', async () => {
   assert.equal(ctx.tools.get('subagent', agent)?.name, 'subagent')
   assert.equal(ctx.tools.get('subagent_fork', agent)?.name, 'subagent_fork')
   assert.equal(guardReason(agent, 'subagent'), undefined)
-  assert.equal(typeof listeners.get('settings/document-updated'), 'function')
+  assert.equal(listeners.has('settings/document-updated'), true)
   disposers.get('subagent-antigravity.auto-delegation')()
-  assert.equal(listeners.size, 0)
+  // The progress proxy's Agent listeners belong to the plugin, not to this
+  // toggle, so they outlive it.
+  assert.equal(listeners.has('settings/document-updated'), false)
+  assert.equal(listeners.has('agent/created'), true)
+  assert.equal(listeners.has('agent/disposed'), true)
 })
 
 test('autoDelegate hides built-in subagents registered after an Agent exists', async () => {
-  const { ctx, agents, availableTools, makeAgent, listeners, disposers } = hostContext()
+  const { ctx, agents, availableTools, makeAgent, fire, disposers } = hostContext()
   availableTools.delete('subagent_fork')
   const agent = makeAgent('late-tool-agent')
   agents.push(agent)
@@ -293,7 +358,7 @@ test('autoDelegate hides built-in subagents registered after an Agent exists', a
   assert.equal(agent.hiddenTools.has('subagent_fork'), false)
 
   availableTools.add('subagent_fork')
-  listeners.get('tools/change')()
+  fire('tools/change')
   assert.equal(agent.hiddenTools.has('subagent_fork'), true)
   disposers.get('subagent-antigravity.auto-delegation')()
   assert.equal(agent.hiddenTools.size, 0)

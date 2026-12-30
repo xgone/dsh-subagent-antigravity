@@ -2,6 +2,12 @@
 
 用户指南见 [README](README.md)；实现细节见 [docs/implementation.md](docs/implementation.md)；已实测的内容见 [docs/verification.md](docs/verification.md)。版本号遵循语义化版本，每条只记录对使用者可见的变化。
 
+## 0.4.0 (2026-12-30)
+
+- **支持 DSH 0.4.x**：`engines.dsh` 扩展为 `^0.2.2-rc.1 || ^0.3.0-rc.1 || ^0.4.0-rc.2`，各 `@deepseek-ai/dsh-*` peer 范围同步加入 0.4 系列，DSH 0.4.0 不再因版本要求整包跳过或拒绝安装。
+- 适配 DSH 0.4.0 移除的 provider 能力字段：`capabilities` 不再声明 `outputSchema`（DSH 0.3.0-rc.4 起已从子智能体契约中移除）。
+- 在 DSH 0.4.0-rc.2 下完成安装、加载与测试验证。
+
 ## 0.3.0 (2026-12-14)
 
 - **支持 DSH 0.3.x**：manifest 新增 `engines.dsh`（`^0.2.2-rc.1 || ^0.3.0-rc.1`），0.3.0 系列不再因 peer 版本范围被整包跳过。

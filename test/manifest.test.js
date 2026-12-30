@@ -30,10 +30,11 @@ test('manifest declares runtime peers used by the provider and patch', () => {
     assert.ok(peers[name].length > 0, `empty peer range for ${name}`)
   }
   assert.equal(packageJson.dsh.bundle.patch, './cordis.patch.yml')
-  // `engines.dsh` alone decides the DSH version gate, so it must cover both
-  // supported lines instead of leaving the peer ranges to reject 0.3.x.
+  // `engines.dsh` alone decides the DSH version gate, so it must cover every
+  // supported line instead of leaving the peer ranges to reject 0.4.x.
   assert.match(packageJson.engines.dsh, /\^0\.2\.2-rc\.1/u)
   assert.match(packageJson.engines.dsh, /\^0\.3\.0-rc\.1/u)
+  assert.match(packageJson.engines.dsh, /\^0\.4\.0-rc\.2/u)
   assert.equal(packageJson.dsh.client.platform, 'web')
   assert.deepEqual(packageJson.dsh.client.inject, [
     '@deepseek-ai/dsh-client-locale',

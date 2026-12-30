@@ -138,7 +138,6 @@ class AntigravityProvider {
     this.capabilities = Object.freeze({
       agentOptions: true,
       agentPreset: true,
-      outputSchema: true,
       depthLimit: true,
     })
     this.inheritsParentContext = false

@@ -186,7 +186,7 @@ test('apply registers a continuable provider, the CLI LLM route and the progress
   assert.equal(provider.name, 'agy-prod')
   assert.equal(provider.inheritsParentContext, false)
   assert.deepEqual(provider.capabilities, {
-    agentOptions: true, agentPreset: true, outputSchema: true, depthLimit: true,
+    agentOptions: true, agentPreset: true, depthLimit: true,
   })
   assert.equal(provider.continuable, true)
   assert.equal('prepareContinuable' in provider, false)

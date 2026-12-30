@@ -15,7 +15,7 @@ This page is for maintainers. User-facing setup, configuration and troubleshooti
 
 The bundle inserts two Host rows: `subagent-antigravity` (provider) and `tool-subagent-antigravity` (tool binding). The tool row pins the child Agent route with `agentOptions: { provider: agy-stream, model: native }`.
 
-The manifest declares `engines.dsh` (`^0.2.2-rc.1 || ^0.3.0-rc.1`), which is what DSH checks instead of the peer ranges: the provider contract changed in 0.3.0 (`continuable` replaces `prepareContinuable()`), and this source targets the 0.3.0 shape.
+The manifest declares `engines.dsh` (`^0.2.2-rc.1 || ^0.3.0-rc.1 || ^0.4.0-rc.2`), which is what DSH checks instead of the peer ranges: the provider contract changed in 0.3.0 (`continuable` replaces `prepareContinuable()`), and DSH 0.4.0 removed the `outputSchema` capability; this source targets the 0.4.0 shape.
 
 No ACP server is involved and no `@agentclientprotocol/sdk` dependency is needed.
 
